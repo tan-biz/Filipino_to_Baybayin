@@ -1,0 +1,4 @@
+Bandit status: PENDING
+Date: 2026-11-30
+
+A scan of the completed project was attempted with python -m bandit -r app data flet_app.py -f txt, but it produced no output after 30 seconds and had to be stopped. The older scaffold-only report is not valid evidence for this version. Re-run Bandit and replace this file before submission. No clean result is claimed.

@@ -1,0 +1,12 @@
+.venv/
+.flet/
+.vscode/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+data/*.db
+data/*.sqlite*
+*.bak
+*.audit-head
+audit-head-*
