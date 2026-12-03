@@ -276,3 +276,31 @@ def test_review_request_delete_and_glossary_crud(envdb):
     services.delete_review(db, reviewer, review_id)
     assert db.execute("SELECT 1 FROM review_requests WHERE id=?", (review_id,)).fetchone() is None
 
+
+def test_ensure_admin_creates_and_reactivates_admin(tmp_path, monkeypatch):
+    import asyncio
+    from app.db import get_connection, init_db
+    from app.rbac import seed_rbac
+    from data.seed_demo import ensure_admin
+    from flet_app import AppState
+
+    monkeypatch.setenv("JWT_SECRET", "t" * 48)
+    monkeypatch.setenv("AUDIT_KEY", "u" * 48)
+    monkeypatch.setenv("ADMIN_USERNAME", "web_admin_user")
+    monkeypatch.setenv("ADMIN_PASSWORD", "web-admin-password-2026")
+
+    db = get_connection(tmp_path / "web_startup.db")
+    try:
+        init_db(db)
+        seed_rbac(db)
+        admin_id = ensure_admin(db)
+        db.execute("UPDATE users SET active = 0 WHERE id = ?", (admin_id,))
+        db.commit()
+
+        assert ensure_admin(db) == admin_id
+        state = AppState(db)
+        asyncio.run(state.sign_in("web_admin_user", "web-admin-password-2026"))
+        assert state.is_admin is True
+    finally:
+        db.close()
+

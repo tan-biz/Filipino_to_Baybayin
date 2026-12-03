@@ -112,3 +112,42 @@ def get_initial_admin_credentials() -> tuple[str, str]:
         f"Enter initial password for {username} (12+ chars): "
     )
     return username, password
+
+
+def ensure_admin(
+    db,
+    admin_username: str | None = None,
+    admin_password: str | None = None,
+) -> int:
+    """Create the configured admin account if absent and ensure it is active with the admin role."""
+    from app.auth import hash_password
+
+    username = (admin_username if admin_username is not None else os.getenv("ADMIN_USERNAME", "")).strip()
+    password = admin_password if admin_password is not None else os.getenv("ADMIN_PASSWORD", "")
+    if not username or not password:
+        raise RuntimeError("Set ADMIN_USERNAME and ADMIN_PASSWORD before seeding the admin account")
+    if username.startswith("replace-") or password.startswith("replace-"):
+        raise RuntimeError("Replace the example admin credentials before seeding")
+
+    role_row = db.execute("SELECT id FROM roles WHERE name = ?", ("admin",)).fetchone()
+    if role_row is None:
+        raise RuntimeError("Required role is missing: admin")
+    role_id = role_row["id"]
+
+    user_row = db.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
+    if user_row is None:
+        cursor = db.execute(
+            "INSERT INTO users(username, pw_hash) VALUES(?, ?)",
+            (username, hash_password(password)),
+        )
+        user_id = cursor.lastrowid
+    else:
+        user_id = user_row["id"]
+        db.execute("UPDATE users SET active = 1 WHERE id = ?", (user_id,))
+
+    db.execute(
+        "INSERT OR IGNORE INTO user_roles(user_id, role_id) VALUES(?, ?)",
+        (user_id, role_id),
+    )
+    db.commit()
+    return user_id
