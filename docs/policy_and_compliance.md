@@ -4,7 +4,7 @@ This policy describes how the ISALIN classroom prototype protects its fictional 
 
 ## 1. Access Control Policy
 
-Use an individual account; do not share accounts. Administrators create and manage users, assign one role at a time, and re-enter their current password for role changes, account status changes, and password resets. The application refuses administrator self-demotion and self-deactivation, and refuses removal of the final active administrator. Reviewers may process other users' requests but cannot approve their own. Translators may view and edit only translations they own. Auditors receive audit read and verification permissions only.
+Use an individual account; do not share accounts. Administrators create and manage users, assign one role at a time (`user`, `contributor`, `editor`, or `admin`), view analytics and the audit trail, and re-enter their current password for role changes, account status changes, and password resets. The application refuses administrator self-demotion and self-deactivation, and refuses removal of the final active administrator. Editors and administrators may process other users' review requests but cannot approve their own. Contributors may submit translations for review, and both users and contributors may view, favorite, and edit only translations they own.
 
 All protected actions must pass through a service function. The service checks the token subject, current active-account state, current database permission, and any ownership or separation-of-duties rule. A hidden button is only a user-interface convenience. If a permission, key, or audit write cannot be checked, the action must fail closed. Administrators should review account roles at each milestone and remove access when it is no longer needed.
 

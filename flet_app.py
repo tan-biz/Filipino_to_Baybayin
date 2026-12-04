@@ -1496,12 +1496,80 @@ async def main(page: ft.Page) -> None:
         label_style=ft.TextStyle(color=TEXT_MUTED),
         color=TEXT_DARK,
     )
-    signup_requirements = ft.Text(
-        "Create account: choose an available username (1–80 printable characters). "
-        "Password: at least 12 characters, no more than 72 UTF-8 bytes, and not a common password.",
-        size=11,
-        color=TEXT_MUTED,
-    )
+    from app.auth import BLOCKED_PASSWORDS
+
+    strength_label = ft.Text("Enter a password", size=12, weight=ft.FontWeight.W_600, color=TEXT_MUTED)
+    strength_bar = ft.ProgressBar(value=0, color=GREEN_PRIMARY, bgcolor=GREEN_BORDER, height=6, border_radius=4)
+
+    def make_check_row(label: str) -> tuple[ft.Row, ft.Icon, ft.Text]:
+        icon = ft.Icon(ft.Icons.RADIO_BUTTON_UNCHECKED, size=16, color=TEXT_MUTED)
+        text = ft.Text(label, size=12, color=TEXT_MUTED)
+        return ft.Row([icon, text], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER), icon, text
+
+    chk_len_row, chk_len_icon, chk_len_text = make_check_row("At least 12 characters (max 72 UTF-8 bytes)")
+    chk_case_row, chk_case_icon, chk_case_text = make_check_row("Lower and uppercase letters")
+    chk_num_row, chk_num_icon, chk_num_text = make_check_row("At least 1 number")
+    chk_sym_row, chk_sym_icon, chk_sym_text = make_check_row("At least 1 symbol")
+    chk_common_row, chk_common_icon, chk_common_text = make_check_row("Not a common blocked password")
+
+    def update_password_strength(_: Any = None) -> None:
+        val = password.value or ""
+        has_len = len(val) >= 12 and len(val.encode("utf-8")) <= 72
+        has_case = any(c.islower() for c in val) and any(c.isupper() for c in val)
+        has_num = any(c.isdigit() for c in val)
+        has_sym = any(not c.isalnum() for c in val)
+        not_common = bool(val) and val.casefold() not in BLOCKED_PASSWORDS
+
+        for ok, icon, text in (
+            (has_len, chk_len_icon, chk_len_text),
+            (has_case, chk_case_icon, chk_case_text),
+            (has_num, chk_num_icon, chk_num_text),
+            (has_sym, chk_sym_icon, chk_sym_text),
+            (not_common, chk_common_icon, chk_common_text),
+        ):
+            icon.name = ft.Icons.CHECK_CIRCLE if ok else ft.Icons.RADIO_BUTTON_UNCHECKED
+            icon.color = GREEN_PRIMARY if ok else TEXT_MUTED
+            text.color = TEXT_DARK if ok else TEXT_MUTED
+
+        if not val:
+            strength_bar.value = 0
+            strength_bar.color = GREEN_BORDER
+            strength_label.value = "Enter a password"
+            strength_label.color = TEXT_MUTED
+        else:
+            score = sum((has_len, has_case, has_num, has_sym, not_common))
+            if not has_len or not not_common or score <= 2:
+                strength_bar.value = 0.25
+                strength_bar.color = MAROON
+                strength_label.value = "Weak"
+                strength_label.color = MAROON
+            elif score == 3:
+                strength_bar.value = 0.5
+                strength_bar.color = GOLD_HOVER
+                strength_label.value = "Fair"
+                strength_label.color = GOLD_HOVER
+            elif score == 4:
+                strength_bar.value = 0.75
+                strength_bar.color = GREEN_MID
+                strength_label.value = "Good"
+                strength_label.color = GREEN_MID
+            else:
+                strength_bar.value = 1.0
+                strength_bar.color = GREEN_PRIMARY
+                strength_label.value = "Very Strong"
+                strength_label.color = GREEN_PRIMARY
+        page.update()
+
+    password.on_change = update_password_strength
+
+    signup_requirements = ft.Column([
+        ft.Row([
+            ft.Text("Password strength", size=12, color=TEXT_MUTED),
+            strength_label,
+        ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+        strength_bar,
+        ft.Column([chk_len_row, chk_case_row, chk_num_row, chk_sym_row, chk_common_row], spacing=4),
+    ], spacing=6)
 
     async def login(_: Any) -> None:
         nonlocal view, workspace_tab

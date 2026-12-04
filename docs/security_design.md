@@ -4,7 +4,7 @@
 
 ISALIN is a small learning application for practicing Filipino-to-Baybayin translation. The fictional organization is a school learning group. All demo accounts, translations, and review notes are fictional.
 
-**One-sentence test:** The system lets administrators manage accounts, translators maintain their own translations and request reviews, reviewers approve other users' work and maintain the public guide, and auditors inspect the audit trail while stopping IDOR, self-approval, role abuse, and token tampering; protected actions are attributable to an account.
+**One-sentence test:** The system lets administrators manage accounts, content, and the audit trail, editors approve/reject submitted translations and maintain learning content, contributors submit work for review, and users save their own translations and quiz scores while stopping IDOR, self-approval, role abuse, and token tampering; protected actions are attributable to an account.
 
 ## 2. Track and Scope
 
@@ -68,34 +68,34 @@ The core tables are `users`, `roles`, `permissions`, `user_roles`, `role_permiss
 
 ## 6. Permission Matrix and Least Privilege
 
-| Permission | Admin | Translator | Reviewer | Auditor |
+| Permission | Admin | Editor | Contributor | User |
 |---|---:|---:|---:|---:|
-| `translation:create` | — | ✓ | — | — |
-| `translation:read` | ✓ | own | ✓ | — |
-| `translation:update` | — | own | — | — |
-| `translation:delete` | — | own | — | — |
-| `review:create` | — | ✓ | — | — |
-| `review:read` | ✓ | — | ✓ | — |
-| `review:approve` | — | — | ✓ | — |
-| `review:delete` | ✓ | — | ✓ | — |
-| `glossary:create` | ✓ | — | ✓ | — |
-| `glossary:read` | ✓ | ✓ | ✓ | — |
-| `glossary:update` | ✓ | — | ✓ | — |
-| `glossary:delete` | ✓ | — | ✓ | — |
+| `translation:create` | ✓ | — | ✓ | ✓ |
+| `translation:read` | ✓ | ✓ | own | own |
+| `translation:update` | ✓ (own) | — | own | own |
+| `translation:delete` | ✓ (own) | — | own | own |
+| `review:create` | ✓ | — | ✓ | — |
+| `review:read` | ✓ | ✓ | — | — |
+| `review:approve` | ✓ | ✓ | — | — |
+| `review:delete` | ✓ | ✓ | — | — |
+| `glossary:create` | ✓ | ✓ | — | — |
+| `glossary:read` | ✓ | ✓ | ✓ | ✓ |
+| `glossary:update` | ✓ | ✓ | — | — |
+| `glossary:delete` | ✓ | ✓ | — | — |
 | `user:read` | ✓ | — | — | — |
 | `user:manage` | ✓ | — | — | — |
-| `audit:read` | ✓ | — | — | ✓ |
-| `audit:verify` | ✓ | — | — | ✓ |
+| `audit:read` | ✓ | — | — | — |
+| `audit:verify` | ✓ | — | — | — |
 
-The administrator receives account, guide, audit, review-read/delete, and translation-read access to operate the system. Translators get CRUD on their own translation rows, create review requests, and read the public guide. Reviewers read all submitted translations, make independent decisions, and maintain glossary content. Auditors receive only audit read and verification. `own` permissions are narrowed further by `owner_id` checks.
+The administrator receives full access across user management, analytics, audit read/verification, guide/content CRUD, review workflow, and own translations. Editors read submitted translations, make independent review decisions, and maintain glossary, Word of the Day, and quiz content. Contributors get CRUD and favorites on their own translation rows, create review requests, and read the public guide. Users get CRUD and favorites on their own translation rows, read the public guide, and save practice quiz scores. `own` permissions are narrowed further by `owner_id` checks.
 
 ## 7. Ownership and Separation of Duties
 
-The translator can update or delete a translation only when its `owner_id` matches the token subject. A review requester cannot approve or reject their own request. Review functions check the pending state and re-check the requester identity on the server. Client-supplied IDs and roles are never treated as proof of authority.
+Users and contributors (and admins on their own rows) can update, favorite, or delete a translation only when its `owner_id` matches the token subject. A review requester cannot approve or reject their own request (even an administrator cannot self-approve). Review functions check the pending state and re-check the requester identity on the server. Client-supplied IDs and roles are never treated as proof of authority.
 
 ## 8. Access-Control Model
 
-RBAC is the primary model, with ownership as an additional attribute check. This is a practical RBAC-plus-ownership design rather than a claim of formal MAC. The translator's owner-only view follows the confidentiality idea of limiting reads to authorized records (Bell-LaPadula-inspired). Independent review and separation of duties protect integrity in the spirit of Biba: a creator cannot promote their own work to approved status. Reviewers receive explicit access to submitted items because their assigned job requires it.
+RBAC is the primary model, with ownership as an additional attribute check. This is a practical RBAC-plus-ownership design rather than a claim of formal MAC. The user/contributor owner-only view follows the confidentiality idea of limiting reads to authorized records (Bell-LaPadula-inspired). Independent review and separation of duties protect integrity in the spirit of Biba: a creator cannot promote their own work to approved status. Editors receive explicit access to submitted items because their assigned job requires it.
 
 ## 9. Authentication, Session, and Encryption
 

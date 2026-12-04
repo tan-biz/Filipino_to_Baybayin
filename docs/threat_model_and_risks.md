@@ -43,7 +43,7 @@ Scores are qualitative: likelihood and impact each range from 1 (low) to 5 (high
 | R02 | Weak or overlong passwords | 4×4=16 | Mitigate with 12-character minimum, blocklist, and bcrypt byte maximum | `test_password_enforces_bcrypt_byte_limit_and_common_blocklist` | 2×3=6 |
 | R03 | Token tampering or replay | 3×5=15 | Mitigate with fixed HS256, expiry, revocation, and active-account lookup | `test_expired_tampered_and_unsigned_tokens_rejected`; `test_logout_revokes_token` | 1×5=5 |
 | R04 | Horizontal access to another user's translation | 4×4=16 | Mitigate with owner checks on read, update, and delete | `test_PT03_idor_denial_is_recorded` | 1×4=4 |
-| R05 | Vertical access to administrator or reviewer action | 3×5=15 | Mitigate with service-layer permission checks | `test_PT04_vertical_escalation_is_denied_and_logged` | 1×5=5 |
+| R05 | Vertical access to administrator or editor action | 3×5=15 | Mitigate with service-layer permission checks | `test_PT04_vertical_escalation_is_denied_and_logged` | 1×5=5 |
 | R06 | Unauthenticated direct service call | 3×4=12 | Mitigate by resolving every protected token at the service boundary | `test_PT05_unauthenticated_service_call_is_denied` | 1×4=4 |
 | R07 | Self-approval of submitted work | 3×4=12 | Mitigate by requiring requester and reviewer to differ | `test_requester_cannot_approve_own_and_reviewer_can_approve` | 1×4=4 |
 | R08 | Plaintext disclosure of private review notes | 3×5=15 | Mitigate by Fernet encryption and environment key | `test_PT08_encrypted_review_notes_are_unreadable_at_rest` | 2×4=8 |

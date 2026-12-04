@@ -1,6 +1,6 @@
 # ISALIN Secure Filipino to Baybayin Access Control System
 
-ISALIN lets administrators manage accounts, translators maintain their own translation records and request review, reviewers approve other users' work and maintain the character guide, and auditors inspect the audit trail while the service layer blocks IDOR, self-approval, unauthorized role changes, and token tampering.
+ISALIN lets administrators manage accounts, content, and analytics; editors review submitted translations and maintain the character guide, Word of the Day, and quiz content; contributors save translations and submit entries for review; and users save and favorite their own translation history and track quiz progress while the service layer blocks IDOR, self-approval, unauthorized role changes, and token tampering.
 
 ## Track and Project Context
 
@@ -13,10 +13,10 @@ ISALIN lets administrators manage accounts, translators maintain their own trans
 
 | Role | Allowed work |
 |---|---|
-| `admin` | Create and manage accounts, assign roles, manage guide entries, read translations/reviews/audit, and verify the audit chain |
-| `translator` | Create, read, update, and delete own translations; request reviews; read the public guide |
-| `reviewer` | Read translations and requests, approve or reject another user's request, delete requests, and manage the guide |
-| `auditor` | Read the audit trail and verify its HMAC chain |
+| `admin` | Full access: manage accounts and roles, view analytics, read/verify the audit trail, manage guide/Word of the Day/quiz content, approve/delete reviews, and manage own translations |
+| `editor` | Read translations and review requests, approve or reject another user's request, delete requests, and manage guide, Word of the Day, and quiz content |
+| `contributor` | Create, read, update, favorite, and delete own translations; submit translations for review; read the public guide and practice quiz |
+| `user` | Create, read, update, favorite, and delete own translations; read the public guide and save practice quiz scores |
 
 ## Run Locally
 
