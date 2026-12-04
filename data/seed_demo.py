@@ -12,63 +12,16 @@ Rules:
 import getpass
 import os
 
-ROLES = ["admin", "translator", "reviewer", "auditor"]
+from app.rbac import ROLE_PERMISSIONS
 
-# 14 permissions across 4 resource/admin domains (exceeds minimum 12)
-PERMISSIONS = [
-    "user:manage",
-    "role:assign",
-    "translation:create",
-    "translation:read",
-    "translation:update",
-    "translation:update_any",
-    "translation:delete",
-    "glossary:create",
-    "glossary:read",
-    "glossary:update",
-    "glossary:delete",
-    "review:create",
-    "review:approve",
-    "audit:read",
-]
-
-ROLE_PERMISSIONS = {
-    "admin": [
-        "user:manage",
-        "role:assign",
-        "translation:read",
-        "glossary:read",
-        "audit:read",
-    ],
-    "translator": [
-        "translation:create",
-        "translation:read",
-        "translation:update",
-        "translation:delete",
-        "glossary:read",
-        "review:create",
-    ],
-    "reviewer": [
-        "translation:read",
-        "glossary:create",
-        "glossary:read",
-        "glossary:update",
-        "glossary:delete",
-        "review:approve",
-    ],
-    "auditor": [
-        "audit:read",
-        "translation:read",
-        "glossary:read",
-    ],
-}
+ROLES = list(ROLE_PERMISSIONS.keys())
+PERMISSIONS = sorted({perm for perms in ROLE_PERMISSIONS.values() for perm in perms})
 
 # Fictional demo accounts (passwords supplied via env or prompt when seeding)
 FICTIONAL_USERS = [
-    {"username": "magsaysay_t1", "role": "translator", "contact": "0917-000-0101"},
-    {"username": "delacruz_t2", "role": "translator", "contact": "0917-000-0102"},
-    {"username": "santos_rev", "role": "reviewer", "contact": "0917-000-0103"},
-    {"username": "reyes_aud", "role": "auditor", "contact": "0917-000-0104"},
+    {"username": "magsaysay_t1", "role": "user", "contact": "0917-000-0101"},
+    {"username": "delacruz_t2", "role": "contributor", "contact": "0917-000-0102"},
+    {"username": "santos_rev", "role": "editor", "contact": "0917-000-0103"},
 ]
 
 FICTIONAL_GLOSSARY = [

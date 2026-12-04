@@ -76,10 +76,10 @@ def list_translations(db, token) -> list[dict]:
     """Read permitted translations, limiting ordinary translators to their own."""
     actor_id = _actor(db, token, "translation:read")
     if has_permission(db, actor_id, "review:read") or has_permission(db, actor_id, "user:read"):
-        rows = db.execute("SELECT * FROM translations ORDER BY created_at DESC").fetchall()
+        rows = db.execute("SELECT * FROM translations ORDER BY favorite DESC, created_at DESC").fetchall()
     else:
         rows = db.execute(
-            "SELECT * FROM translations WHERE owner_id = ? ORDER BY created_at DESC",
+            "SELECT * FROM translations WHERE owner_id = ? ORDER BY favorite DESC, created_at DESC",
             (actor_id,),
         ).fetchall()
     _record(db, actor_id, "translation.read", "collection")
@@ -115,6 +115,126 @@ def delete_translation(db, token, translation_id) -> None:
         raise PermissionDenied("Translation is unavailable")
     db.execute("DELETE FROM translations WHERE id = ?", (item_id,))
     _record(db, actor_id, "translation.delete", item_id)
+
+
+def toggle_favorite(db, token, translation_id) -> bool:
+    """Toggle the favorite flag on an owned translation."""
+    actor_id = _actor(db, token, "translation:update")
+    item_id = _positive_id(translation_id, "Translation ID")
+    row = db.execute("SELECT owner_id, favorite FROM translations WHERE id = ?", (item_id,)).fetchone()
+    if not row or row["owner_id"] != actor_id:
+        log_event(db, actor_id, "authz.denied", f"translation:{item_id}", "DENIED")
+        raise PermissionDenied("Translation is unavailable")
+    next_state = 0 if row["favorite"] else 1
+    db.execute("UPDATE translations SET favorite = ? WHERE id = ?", (next_state, item_id))
+    _record(db, actor_id, "translation.favorite", item_id)
+    return bool(next_state)
+
+
+def record_quiz_score(db, token, score: int, total: int) -> int:
+    """Persist a completed practice quiz score for a signed-in user."""
+    actor_id = _actor(db, token, "glossary:read")
+    if isinstance(score, bool) or isinstance(total, bool) or not isinstance(score, int) or not isinstance(total, int):
+        raise ValueError("Quiz score must be integers")
+    if total <= 0 or score < 0 or score > total:
+        raise ValueError("Quiz score is out of range")
+    cursor = db.execute(
+        "INSERT INTO quiz_scores(user_id, score, total) VALUES(?, ?, ?)",
+        (actor_id, score, total),
+    )
+    _record(db, actor_id, "quiz.complete", f"{score}/{total}")
+    return cursor.lastrowid
+
+
+def list_quiz_scores(db, token) -> list[dict]:
+    """Return the signed-in user's recent practice quiz scores."""
+    actor_id = _actor(db, token, "glossary:read")
+    rows = db.execute(
+        "SELECT id, score, total, created_at FROM quiz_scores WHERE user_id = ? ORDER BY id DESC LIMIT 10",
+        (actor_id,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def list_word_of_day(db) -> list[dict]:
+    """Return custom Word of the Day entries for public display."""
+    rows = db.execute("SELECT id, word, meaning, created_at FROM word_of_day ORDER BY id DESC").fetchall()
+    return [dict(row) for row in rows]
+
+
+def add_word_of_day(db, token, word: str, meaning: str) -> int:
+    """Create a custom Word of the Day entry for editors and admins."""
+    actor_id = _actor(db, token, "glossary:create")
+    clean_word = _text(word, "Word", 80)
+    clean_meaning = _text(meaning, "Meaning", 200)
+    cursor = db.execute(
+        "INSERT INTO word_of_day(word, meaning, created_by) VALUES(?, ?, ?)",
+        (clean_word, clean_meaning, actor_id),
+    )
+    _record(db, actor_id, "wotd.create", cursor.lastrowid)
+    return cursor.lastrowid
+
+
+def delete_word_of_day(db, token, item_id: int) -> None:
+    """Delete a custom Word of the Day entry."""
+    actor_id = _actor(db, token, "glossary:delete")
+    target_id = _positive_id(item_id, "Word ID")
+    cursor = db.execute("DELETE FROM word_of_day WHERE id = ?", (target_id,))
+    if cursor.rowcount != 1:
+        raise ValueError("Word of the day entry is unavailable")
+    _record(db, actor_id, "wotd.delete", target_id)
+
+
+def list_quiz_questions(db) -> list[dict]:
+    """Return custom quiz questions for practice mode."""
+    rows = db.execute("SELECT * FROM quiz_questions ORDER BY id DESC").fetchall()
+    return [dict(row) for row in rows]
+
+
+def add_quiz_question(
+    db, token, prompt: str, answer: str, wrong1: str, wrong2: str, wrong3: str, explanation: str = ""
+) -> int:
+    """Create a custom 4-choice quiz question for editors and admins."""
+    actor_id = _actor(db, token, "glossary:create")
+    clean_prompt = _text(prompt, "Prompt", 200)
+    clean_answer = _text(answer, "Correct answer", 80)
+    clean_w1 = _text(wrong1, "Option 2", 80)
+    clean_w2 = _text(wrong2, "Option 3", 80)
+    clean_w3 = _text(wrong3, "Option 4", 80)
+    clean_exp = _text(explanation, "Explanation", 300, allow_empty=True)
+    cursor = db.execute(
+        "INSERT INTO quiz_questions(prompt, answer, wrong1, wrong2, wrong3, explanation, created_by) "
+        "VALUES(?, ?, ?, ?, ?, ?, ?)",
+        (clean_prompt, clean_answer, clean_w1, clean_w2, clean_w3, clean_exp, actor_id),
+    )
+    _record(db, actor_id, "quiz.create", cursor.lastrowid)
+    return cursor.lastrowid
+
+
+def delete_quiz_question(db, token, item_id: int) -> None:
+    """Delete a custom quiz question."""
+    actor_id = _actor(db, token, "glossary:delete")
+    target_id = _positive_id(item_id, "Question ID")
+    cursor = db.execute("DELETE FROM quiz_questions WHERE id = ?", (target_id,))
+    if cursor.rowcount != 1:
+        raise ValueError("Quiz question is unavailable")
+    _record(db, actor_id, "quiz.delete", target_id)
+
+
+def analytics_summary(db, token) -> dict[str, int]:
+    """Return aggregate usage counts for the administrator dashboard."""
+    actor_id = _actor(db, token, "user:read")
+    summary = {
+        "users": db.execute("SELECT COUNT(*) FROM users").fetchone()[0],
+        "active_users": db.execute("SELECT COUNT(*) FROM users WHERE active = 1").fetchone()[0],
+        "translations": db.execute("SELECT COUNT(*) FROM translations").fetchone()[0],
+        "favorites": db.execute("SELECT COUNT(*) FROM translations WHERE favorite = 1").fetchone()[0],
+        "pending_reviews": db.execute("SELECT COUNT(*) FROM review_requests WHERE status = 'pending'").fetchone()[0],
+        "quiz_attempts": db.execute("SELECT COUNT(*) FROM quiz_scores").fetchone()[0],
+        "glossaries": db.execute("SELECT COUNT(*) FROM glossaries").fetchone()[0],
+    }
+    _record(db, actor_id, "analytics.read", "summary")
+    return summary
 
 
 def list_glossaries(db, token=None) -> list[dict]:

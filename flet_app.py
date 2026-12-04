@@ -1,4 +1,4 @@
-﻿"""Flet UI backed exclusively by the local SQLite app service layer."""
+"""Flet UI backed exclusively by the local SQLite app service layer."""
 import asyncio
 import logging
 import os
@@ -14,7 +14,15 @@ from app.auth import login, register_user, logout, user_from_token
 from app.db import get_connection, init_db
 from app import services
 from app.rbac import PermissionDenied, seed_rbac
-from baybayin import to_baybayin
+from baybayin import (
+    BAYBAYIN_CONSONANT_CHART,
+    BAYBAYIN_VOWEL_CHART,
+    breakdown_text,
+    from_baybayin,
+    generate_quiz_question,
+    get_word_of_the_day,
+    to_baybayin,
+)
 
 load_dotenv()
 # ─── Color palette (derived from ISALIN logo) ────────────────────────────────
@@ -140,6 +148,42 @@ class AppState:
     async def reset_password(self,password,user_id,new_password):
         """Reset an account password through the administrator service."""
         services.reset_password(self.db,self.token,int(user_id),password,new_password)
+    async def audit_rows(self):
+        """Return audit trail rows for an auditor or administrator."""
+        return services.audit_rows(self.db,self.token)
+    async def verify_audit(self):
+        """Verify the HMAC-chained audit log for an auditor or administrator."""
+        return services.verify_audit_chain(self.db,self.token)
+    async def toggle_favorite(self, item_id):
+        """Toggle the favorite flag on an owned translation."""
+        return services.toggle_favorite(self.db, self.token, int(item_id))
+    async def record_quiz_score(self, score, total):
+        """Record a completed practice quiz score for the signed-in user."""
+        return services.record_quiz_score(self.db, self.token, score, total)
+    async def quiz_scores(self):
+        """Return recent practice quiz scores for the signed-in user."""
+        return services.list_quiz_scores(self.db, self.token)
+    async def list_word_of_day(self):
+        """Return custom Word of the Day entries."""
+        return services.list_word_of_day(self.db)
+    async def add_word_of_day(self, word, meaning):
+        """Create a custom Word of the Day entry."""
+        return services.add_word_of_day(self.db, self.token, word, meaning)
+    async def delete_word_of_day(self, item_id):
+        """Delete a custom Word of the Day entry."""
+        services.delete_word_of_day(self.db, self.token, int(item_id))
+    async def list_quiz_questions(self):
+        """Return custom quiz questions."""
+        return services.list_quiz_questions(self.db)
+    async def add_quiz_question(self, prompt, answer, wrong1, wrong2, wrong3, explanation=""):
+        """Create a custom 4-choice quiz question."""
+        return services.add_quiz_question(self.db, self.token, prompt, answer, wrong1, wrong2, wrong3, explanation)
+    async def delete_quiz_question(self, item_id):
+        """Delete a custom quiz question."""
+        services.delete_quiz_question(self.db, self.token, int(item_id))
+    async def analytics(self):
+        """Return aggregate usage analytics for administrators."""
+        return services.analytics_summary(self.db, self.token)
 
 async def main(page: ft.Page) -> None:
     page.title = "ISALIN – Filipino to Baybayin"
@@ -192,14 +236,45 @@ async def main(page: ft.Page) -> None:
             ft.dropdown.Option("virama", "Use virama"),
             ft.dropdown.Option("drop", "Drop final consonant marker"),
         ],
-        width=240,
+        width=220,
         border=input_border(GREEN_BORDER, GREEN_PRIMARY),
         fill_color=WHITE,
         label_style=ft.TextStyle(color=TEXT_MUTED),
         color=TEXT_DARK,
     )
+    direction = ft.Dropdown(
+        label="Direction",
+        value="fil_to_bay",
+        options=[
+            ft.dropdown.Option("fil_to_bay", "Filipino → Baybayin"),
+            ft.dropdown.Option("bay_to_fil", "Baybayin → Filipino"),
+        ],
+        width=210,
+        border=input_border(GREEN_BORDER, GREEN_PRIMARY),
+        fill_color=WHITE,
+        label_style=ft.TextStyle(color=TEXT_MUTED),
+        color=TEXT_DARK,
+    )
+    auto_translate = ft.Switch(label="Live translate", value=True, active_color=GREEN_PRIMARY)
     content = ft.Column(expand=True)
     content_panel: ft.Container | None = None
+    breakdown_list = ft.Column(spacing=10)
+    breakdown_panel = ft.Container(
+        visible=False,
+        padding=16,
+        border_radius=20,
+        bgcolor=WHITE,
+        border=ft.Border.all(1, GREEN_BORDER),
+        content=ft.Column([
+            ft.Text("Syllable breakdown", size=16, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+            ft.Text(
+                "See how each word splits into syllables and which Baybayin character each syllable becomes.",
+                size=12,
+                color=TEXT_MUTED,
+            ),
+            breakdown_list,
+        ], spacing=8),
+    )
     image_preview = ft.Image(src=b"", width=320, height=220, fit=ft.BoxFit.CONTAIN, visible=False)
     image_name = ft.Text("No image selected", color=TEXT_MUTED, size=13)
     image_bytes: bytes | None = None
@@ -246,7 +321,8 @@ async def main(page: ft.Page) -> None:
         ),
     )
     file_picker = ft.FilePicker()
-    page.services.append(file_picker)
+    clipboard = ft.Clipboard()
+    page.services.extend([file_picker, clipboard])
 
     def set_image(data: bytes, name: str) -> None:
         nonlocal image_bytes
@@ -445,9 +521,11 @@ async def main(page: ft.Page) -> None:
             input_text.value = await asyncio.to_thread(read_image)
             if not input_text.value.strip():
                 output_text.value = ""
+                refresh_breakdown("")
                 notice("No readable text was found in the image.", True)
             else:
                 output_text.value = to_baybayin(input_text.value, mode.value or "virama")
+                refresh_breakdown(input_text.value)
                 notice("Text extracted and translated automatically.")
         except Exception as exc:
             notice("OCR could not process the image.", True)
@@ -456,16 +534,315 @@ async def main(page: ft.Page) -> None:
     async def extract_image_text(_: Any = None) -> None:
         await process_image()
 
+    def refresh_breakdown(source_text: str) -> None:
+        """Populate the syllable-by-syllable Baybayin breakdown for the current input."""
+        breakdown_list.controls.clear()
+        words = breakdown_text(source_text, mode.value or "virama")
+        if not words:
+            breakdown_panel.visible = False
+            return
+        for item in words:
+            chips = [
+                ft.Container(
+                    padding=ft.Padding.symmetric(horizontal=10, vertical=6),
+                    border_radius=12,
+                    bgcolor=GREEN_LIGHT,
+                    border=ft.Border.all(1, GREEN_BORDER),
+                    content=ft.Column([
+                        ft.Text(syl, size=11, color=TEXT_MID, weight=ft.FontWeight.W_600),
+                        ft.Text(glyph, size=20, color=GREEN_PRIMARY, weight=ft.FontWeight.BOLD),
+                    ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=2),
+                )
+                for syl, glyph in item["syllables"]
+            ]
+            breakdown_list.controls.append(
+                ft.Container(
+                    padding=12,
+                    border_radius=14,
+                    bgcolor=GREEN_SURFACE,
+                    border=ft.Border.all(1, GREEN_BORDER),
+                    content=ft.Column([
+                        ft.Row([
+                            ft.Text(str(item["word"]), size=14, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+                            ft.Text("→", size=14, color=TEXT_MUTED),
+                            ft.Text(str(item["baybayin"]), size=18, weight=ft.FontWeight.BOLD, color=GREEN_PRIMARY),
+                        ], wrap=True, spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                        ft.Row(chips, wrap=True, spacing=8, run_spacing=8),
+                    ], spacing=8),
+                )
+            )
+        breakdown_panel.visible = True
+
+    def show_baybayin_info(_: Any = None) -> None:
+        """Open a modal dialog explaining how Baybayin script and kudlit marks work."""
+        info_points = [
+            ("1. Consonant + inherent 'a'", "Each consonant character naturally includes the vowel 'a' (for example, ᜊ = ba, ᜃ = ka)."),
+            ("2. Kudlit marks (e/i and o/u)", "Add a kudlit above (◌ᜒ) for e/i (ᜊᜒ = be/bi), or below (◌ᜓ) for o/u (ᜊᜓ = bo/bu)."),
+            ("3. Final consonants (Virama ◌᜔)", "A consonant without a following vowel gets a virama (ᜌ᜔ = y) to cancel 'a', or is left unmarked in 'Drop final consonant marker' mode."),
+            ("4. Standalone vowels", "Use ᜀ (a), ᜁ (e/i), and ᜂ (o/u) when a vowel stands alone or starts a word (e.g., ᜀᜃᜓ = ako)."),
+            ("5. Shared & special sounds", "'ng' is one letter (ᜅ), and 'd' and 'r' share one letter (ᜇ). Loan letters (c, q, f, v, z, j, x, ñ) map to Filipino sounds, while 'mga' (manga) and 'ng' (nang) follow pronunciation."),
+        ]
+        dialog = ft.AlertDialog(
+            title=ft.Row([
+                ft.Icon(ft.Icons.INFO_OUTLINE, color=GREEN_PRIMARY),
+                ft.Text("How Baybayin works", weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+            ], spacing=8),
+            content=ft.Container(
+                width=460,
+                content=ft.Column([
+                    ft.Text(
+                        "Baybayin is an abugida (syllabic script) where each character represents a syllable rather than a single letter.",
+                        size=13,
+                        color=TEXT_MID,
+                    ),
+                    *[
+                        ft.Container(
+                            padding=10,
+                            border_radius=10,
+                            bgcolor=GREEN_SURFACE,
+                            border=ft.Border.all(1, GREEN_BORDER),
+                            content=ft.Column([
+                                ft.Text(heading, size=13, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+                                ft.Text(body, size=12, color=TEXT_MID),
+                            ], spacing=2),
+                        )
+                        for heading, body in info_points
+                    ],
+                ], spacing=8, tight=True, scroll=ft.ScrollMode.AUTO),
+            ),
+            actions=[
+                ft.TextButton("Close", on_click=lambda _: page.pop_dialog()),
+            ],
+        )
+        page.show_dialog(dialog)
+
     def notice(message: str, error: bool = False) -> None:
         status.value = message
         status.color = MAROON if error else GREEN_PRIMARY
 
-    async def translate(_: Any) -> None:
+    async def translate(_: Any = None) -> None:
         try:
-            output_text.value = to_baybayin(input_text.value or "", mode.value or "virama")
-            notice("Translated.")
+            text_value = input_text.value or ""
+            if (direction.value or "fil_to_bay") == "bay_to_fil":
+                output_text.value = from_baybayin(text_value)
+                refresh_breakdown("")
+            else:
+                output_text.value = to_baybayin(text_value, mode.value or "virama")
+                refresh_breakdown(text_value)
+            if text_value.strip():
+                notice("Translated.")
+            else:
+                status.value = ""
         except ValueError as exc:
             notice(str(exc), True)
+        page.update()
+
+    async def handle_live_change(_: Any) -> None:
+        if auto_translate.value:
+            await translate(None)
+
+    def handle_direction_change(_: Any) -> None:
+        is_reverse = (direction.value or "fil_to_bay") == "bay_to_fil"
+        input_text.label = "Paste Baybayin text here..." if is_reverse else "Type your Filipino text here..."
+        output_text.label = "Filipino reading" if is_reverse else "Baybayin output"
+        mode.visible = not is_reverse
+        page.run_task(translate, None)
+        if is_reverse:
+            open_keyboard(None)
+
+    keyboard_preview = ft.Text(
+        "",
+        size=18,
+        color=WHITE,
+        weight=ft.FontWeight.W_600,
+        max_lines=2,
+        overflow=ft.TextOverflow.ELLIPSIS,
+        expand=True,
+    )
+
+    def sync_keyboard_preview() -> None:
+        val = input_text.value or ""
+        keyboard_preview.value = val if val else "Tap keys below to type Baybayin..."
+
+    async def insert_baybayin_char(char: str) -> None:
+        input_text.value = (input_text.value or "") + char
+        sync_keyboard_preview()
+        if auto_translate.value:
+            await translate(None)
+        else:
+            page.update()
+
+    async def backspace_input(_: Any) -> None:
+        current = input_text.value or ""
+        input_text.value = current[:-1]
+        sync_keyboard_preview()
+        if auto_translate.value:
+            await translate(None)
+        else:
+            page.update()
+
+    def keycap(
+        glyph: str,
+        sub: str = "",
+        on_tap: Any = None,
+        width: int = 44,
+        height: int = 48,
+        bg: str = "#2B3040",
+    ) -> ft.Container:
+        content_col = (
+            ft.Column(
+                [
+                    ft.Text(glyph, size=18, color=WHITE, weight=ft.FontWeight.W_600),
+                    ft.Text(sub, size=9, color="#9AA3B8"),
+                ],
+                alignment=ft.MainAxisAlignment.CENTER,
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                spacing=0,
+            )
+            if sub
+            else ft.Text(glyph, size=15, color=WHITE, weight=ft.FontWeight.W_600)
+        )
+        return ft.Container(
+            width=width,
+            height=height,
+            bgcolor=bg,
+            border_radius=8,
+            alignment=ft.Alignment.CENTER,
+            ink=True,
+            on_click=on_tap,
+            content=content_col,
+        )
+
+    def open_keyboard(_: Any = None) -> None:
+        sync_keyboard_preview()
+        mobile = is_mobile()
+        kw = 38 if mobile else 48
+        kh = 46 if mobile else 50
+        row1 = [
+            keycap("\u1700", "a", lambda _: page.run_task(insert_baybayin_char, "\u1700"), kw, kh),
+            keycap("\u1701", "e/i", lambda _: page.run_task(insert_baybayin_char, "\u1701"), kw, kh),
+            keycap("\u1702", "o/u", lambda _: page.run_task(insert_baybayin_char, "\u1702"), kw, kh),
+            keycap("\u1712", "e/i", lambda _: page.run_task(insert_baybayin_char, "\u1712"), kw, kh, "#3A4156"),
+            keycap("\u1713", "o/u", lambda _: page.run_task(insert_baybayin_char, "\u1713"), kw, kh, "#3A4156"),
+            keycap("\u1714", "vir", lambda _: page.run_task(insert_baybayin_char, "\u1714"), kw, kh, "#3A4156"),
+        ]
+        row2 = [
+            keycap(g, lbl, lambda _, ch=g: page.run_task(insert_baybayin_char, ch), kw, kh)
+            for lbl, g in (("ka", "\u1703"), ("ga", "\u1704"), ("nga", "\u1705"), ("ta", "\u1706"), ("da", "\u1707"), ("na", "\u1708"), ("pa", "\u1709"))
+        ]
+        row3 = [
+            *[
+                keycap(g, lbl, lambda _, ch=g: page.run_task(insert_baybayin_char, ch), kw, kh)
+                for lbl, g in (("ba", "\u170A"), ("ma", "\u170B"), ("ya", "\u170C"), ("la", "\u170E"), ("wa", "\u170F"), ("sa", "\u1710"), ("ha", "\u1711"))
+            ],
+            keycap("⌫", "", backspace_input, kw + 8, kh, "#3A4156"),
+        ]
+        row4 = [
+            keycap(",", "", lambda _: page.run_task(insert_baybayin_char, ","), kw, kh, "#3A4156"),
+            keycap("space", "", lambda _: page.run_task(insert_baybayin_char, " "), 140 if mobile else 200, kh, "#2B3040"),
+            keycap(".", "", lambda _: page.run_task(insert_baybayin_char, "."), kw, kh, "#3A4156"),
+            keycap("↵", "", lambda _: page.pop_dialog(), kw + 16, kh, GREEN_PRIMARY),
+        ]
+        sheet = ft.BottomSheet(
+            bgcolor="#181B24",
+            show_drag_handle=True,
+            content=ft.Container(
+                padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+                bgcolor="#181B24",
+                content=ft.Column(
+                    [
+                        ft.Row(
+                            [
+                                keyboard_preview,
+                                ft.IconButton(
+                                    icon=ft.Icons.CLOSE,
+                                    icon_color="#9AA3B8",
+                                    on_click=lambda _: page.pop_dialog(),
+                                ),
+                            ],
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        ),
+                        ft.Row(row1, alignment=ft.MainAxisAlignment.CENTER, spacing=5, wrap=True, run_spacing=5),
+                        ft.Row(row2, alignment=ft.MainAxisAlignment.CENTER, spacing=5, wrap=True, run_spacing=5),
+                        ft.Row(row3, alignment=ft.MainAxisAlignment.CENTER, spacing=5, wrap=True, run_spacing=5),
+                        ft.Row(row4, alignment=ft.MainAxisAlignment.CENTER, spacing=6),
+                    ],
+                    tight=True,
+                    spacing=8,
+                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+            ),
+        )
+        page.show_dialog(sheet)
+
+    input_text.on_change = handle_live_change
+    mode.on_select = lambda _: page.run_task(translate, None)
+    direction.on_select = handle_direction_change
+
+    async def copy_output(_: Any) -> None:
+        value = output_text.value or ""
+        if not value.strip():
+            notice("Translate some text first before copying.", True)
+            page.update()
+            return
+        await clipboard.set(value)
+        notice("Copied output to clipboard.")
+        page.update()
+
+    def build_baybayin_card_png(source_text: str, baybayin_text: str) -> bytes:
+        """Render a clean green-and-gold ISALIN card PNG in memory."""
+        import io
+        from PIL import Image, ImageDraw, ImageFont
+
+        width, height = 840, 440
+        img = Image.new("RGB", (width, height), (13, 59, 30))
+        draw = ImageDraw.Draw(img)
+        draw.rounded_rectangle([(24, 24), (width - 24, height - 24)], radius=24, fill=(244, 250, 246), outline=(232, 182, 23), width=4)
+
+        def load_font(candidates: tuple[str, ...], size: int) -> ImageFont.ImageFont:
+            for path in candidates:
+                if os.path.exists(path):
+                    try:
+                        return ImageFont.truetype(path, size)
+                    except OSError:
+                        pass
+            return ImageFont.load_default()
+
+        title_font = load_font((r"C:\Windows\Fonts\seguisb.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"), 24)
+        bay_font = load_font((r"C:\Windows\Fonts\seguihis.ttf", r"C:\Windows\Fonts\seguisym.ttf", "/usr/share/fonts/truetype/noto/NotoSansTagalog-Regular.ttf"), 46)
+        body_font = load_font((r"C:\Windows\Fonts\segoeui.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"), 24)
+
+        draw.text((52, 46), "ISALIN  |  Filipino to Baybayin", fill=(26, 122, 61), font=title_font)
+        draw.line([(52, 88), (width - 52, 88)], fill=(200, 230, 207), width=2)
+        draw.text((52, 118), baybayin_text[:60], fill=(13, 40, 24), font=bay_font)
+        draw.text((52, 250), source_text[:90], fill=(58, 107, 74), font=body_font)
+        draw.text((52, height - 68), "Generated with ISALIN", fill=(107, 154, 123), font=body_font)
+
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return buf.getvalue()
+
+    async def export_card(_: Any) -> None:
+        source_val = (input_text.value or "").strip()
+        output_val = (output_text.value or "").strip()
+        if not output_val:
+            notice("Translate some text first before exporting.", True)
+            page.update()
+            return
+        bay_text = source_val if (direction.value or "fil_to_bay") == "bay_to_fil" else output_val
+        fil_text = output_val if (direction.value or "fil_to_bay") == "bay_to_fil" else source_val
+        try:
+            png_bytes = await asyncio.to_thread(build_baybayin_card_png, fil_text, bay_text)
+            await file_picker.save_file(
+                dialog_title="Save Baybayin card",
+                file_name="isalin-baybayin.png",
+                file_type=ft.FilePickerFileType.IMAGE,
+                allowed_extensions=["png"],
+                src_bytes=png_bytes,
+            )
+            notice("Baybayin card PNG ready.")
+        except Exception:
+            notice("Could not export the Baybayin card image.", True)
         page.update()
 
     async def save(_: Any) -> None:
@@ -503,11 +880,23 @@ async def main(page: ft.Page) -> None:
             return
         try:
             rows = await state.history()
-            if not rows:
-                content.controls.append(ft.Text("No saved translations yet.", color=TEXT_MUTED, size=14))
-            else:
-                history_cards = []
-                for row in rows:
+            history_search = ft.TextField(label="Search history", width=260, prefix_icon=ft.Icons.SEARCH)
+            fav_only = ft.Switch(label="Favorites only", value=False, active_color=GOLD)
+            cards_host = ft.Column(spacing=8)
+
+            def render_history_cards(_: Any = None) -> None:
+                cards_host.controls.clear()
+                query = (history_search.value or "").strip().lower()
+                filtered = [
+                    r for r in rows
+                    if (not fav_only.value or r.get("favorite"))
+                    and (not query or query in str(r["source_text"]).lower() or query in str(r["result_text"]).lower())
+                ]
+                if not filtered:
+                    cards_host.controls.append(ft.Text("No matching translations.", color=TEXT_MUTED, size=14))
+                    page.update()
+                    return
+                for row in filtered:
                     source_field = ft.TextField(label="Source", value=row["source_text"], multiline=True, width=340)
                     result_field = ft.TextField(label="Baybayin", value=row["result_text"], multiline=True, width=340)
 
@@ -529,19 +918,34 @@ async def main(page: ft.Page) -> None:
                             notice("Translation could not be deleted.", True)
                             page.update()
 
+                    async def toggle_fav(item_id: int) -> None:
+                        try:
+                            is_fav = await state.toggle_favorite(item_id)
+                            notice("Added to favorites." if is_fav else "Removed from favorites.")
+                            await show_history(None)
+                        except Exception:
+                            notice("Could not update favorite status.", True)
+                            page.update()
+
                     actions = []
-                    if state.role == "translator":
+                    if state.role in {"user", "contributor", "admin"}:
                         actions.extend([
+                            ft.IconButton(
+                                icon=ft.Icons.STAR if row.get("favorite") else ft.Icons.STAR_BORDER,
+                                icon_color=GOLD if row.get("favorite") else TEXT_MUTED,
+                                tooltip="Favorite",
+                                on_click=lambda _, rid=row["id"]: page.run_task(toggle_fav, rid),
+                            ),
                             ft.TextButton("Save changes", on_click=lambda _, rid=row["id"], src=source_field, dst=result_field, mode=row["final_consonant"]: page.run_task(save_row, rid, src, dst, mode)),
                             ft.TextButton("Delete", on_click=lambda _, rid=row["id"]: page.run_task(delete_row, rid)),
                         ])
+                    if state.role in {"contributor", "admin"}:
                         actions.append(ft.TextButton("Request review", on_click=lambda _, rid=row["id"]: page.run_task(request_review_ui, rid)))
-                    history_cards.append(ft.Container(
+                    cards_host.controls.append(ft.Container(
                         padding=14,
                         border_radius=14,
                         bgcolor=GREEN_SURFACE,
                         border=ft.Border.all(1, GREEN_BORDER),
-                        margin=ft.Margin.only(bottom=8),
                         content=ft.Column([
                             source_field,
                             result_field,
@@ -549,7 +953,18 @@ async def main(page: ft.Page) -> None:
                             ft.Row(actions, wrap=True),
                         ], spacing=4),
                     ))
-                content.controls.extend(history_cards)
+                page.update()
+
+            history_search.on_change = render_history_cards
+            fav_only.on_change = render_history_cards
+            if not rows:
+                content.controls.append(ft.Text("No saved translations yet.", color=TEXT_MUTED, size=14))
+            else:
+                content.controls.append(
+                    ft.Row([history_search, fav_only], wrap=True, spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+                )
+                content.controls.append(cards_host)
+                render_history_cards()
         except Exception:
             content.controls.append(ft.Text("Could not load history. Sign in again or try later.", color=MAROON, size=13))
         if content_panel:
@@ -570,29 +985,269 @@ async def main(page: ft.Page) -> None:
         workspace_tab = "guide"
         status.value = ""
         render()
+        mobile = is_mobile()
         content.controls.clear()
-        content.controls.append(ft.Text("Character guide", size=20, weight=ft.FontWeight.BOLD, color=TEXT_DARK))
-        try:
-            rows = await state.guide()
-            table = ft.DataTable(
-                heading_row_color=GREEN_LIGHT,
-                border_radius=12,
-                columns=[
-                    ft.DataColumn(ft.Text("Latin", color=TEXT_DARK, weight=ft.FontWeight.BOLD)),
-                    ft.DataColumn(ft.Text("Baybayin", color=TEXT_DARK, weight=ft.FontWeight.BOLD)),
-                    ft.DataColumn(ft.Text("Description", color=TEXT_DARK, weight=ft.FontWeight.BOLD)),
-                ],
-                rows=[
-                    ft.DataRow(cells=[
-                        ft.DataCell(ft.Text(str(row["latin"]), color=TEXT_DARK)),
-                        ft.DataCell(ft.Text(str(row["baybayin"]), size=18, color=GREEN_PRIMARY)),
-                        ft.DataCell(ft.Text(str(row["description"]), color=TEXT_MID)),
-                    ]) for row in rows
-                ],
+
+        vowel_cards = [
+            ft.Container(
+                padding=12,
+                border_radius=14,
+                bgcolor=GREEN_SURFACE,
+                border=ft.Border.all(1, GREEN_BORDER),
+                width=165 if mobile else 190,
+                content=ft.Column([
+                    ft.Row([
+                        ft.Text(item["glyph"], size=26, color=GREEN_PRIMARY, weight=ft.FontWeight.BOLD),
+                        ft.Text(item["label"], size=15, color=TEXT_DARK, weight=ft.FontWeight.BOLD),
+                    ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                    ft.Text(item["pronunciation"], size=12, color=TEXT_MID),
+                ], spacing=4),
             )
-            content.controls.append(ft.Row([table], scroll=ft.ScrollMode.AUTO))
-        except Exception:
-            content.controls.append(ft.Text("Could not load the character guide.", color=MAROON, size=13))
+            for item in BAYBAYIN_VOWEL_CHART
+        ]
+
+        guide_search = ft.TextField(label="Search characters or notes", width=280, prefix_icon=ft.Icons.SEARCH)
+        guide_host = ft.Column(spacing=10)
+        custom_rows = await state.guide()
+
+        def render_guide_sections(_: Any = None) -> None:
+            guide_host.controls.clear()
+            query = (guide_search.value or "").strip().lower()
+            filtered_consonants = [
+                item for item in BAYBAYIN_CONSONANT_CHART
+                if not query or query in item["label"].lower() or query in item["pronunciation"].lower()
+            ]
+            if mobile:
+                consonant_view = ft.Column([
+                    ft.Container(
+                        padding=12,
+                        border_radius=14,
+                        bgcolor=GREEN_SURFACE,
+                        border=ft.Border.all(1, GREEN_BORDER),
+                        content=ft.Column([
+                            ft.Row([
+                                ft.Text(item["label"], size=15, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+                                ft.Text(item["pronunciation"], size=12, color=TEXT_MUTED),
+                            ], wrap=True, spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                            ft.Row([
+                                ft.Container(
+                                    padding=ft.Padding.symmetric(horizontal=10, vertical=6),
+                                    border_radius=10,
+                                    bgcolor=WHITE,
+                                    border=ft.Border.all(1, GREEN_BORDER),
+                                    content=ft.Column([
+                                        ft.Text(lbl, size=10, color=TEXT_MUTED),
+                                        ft.Text(val, size=20, color=GREEN_PRIMARY, weight=ft.FontWeight.BOLD),
+                                    ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=2),
+                                )
+                                for lbl, val in (
+                                    ("a", item["a"]),
+                                    ("e / i", item["ei"]),
+                                    ("o / u", item["ou"]),
+                                    ("final", item["final"]),
+                                )
+                            ], wrap=True, spacing=8, run_spacing=8),
+                        ], spacing=8),
+                    )
+                    for item in filtered_consonants
+                ], spacing=8)
+            else:
+                consonant_view = ft.Row([
+                    ft.DataTable(
+                        heading_row_color=GREEN_LIGHT,
+                        border_radius=12,
+                        columns=[
+                            ft.DataColumn(ft.Text("Consonant", color=TEXT_DARK, weight=ft.FontWeight.BOLD)),
+                            ft.DataColumn(ft.Text("Inherent (a)", color=TEXT_DARK, weight=ft.FontWeight.BOLD)),
+                            ft.DataColumn(ft.Text("Kudlit above (e/i)", color=TEXT_DARK, weight=ft.FontWeight.BOLD)),
+                            ft.DataColumn(ft.Text("Kudlit below (o/u)", color=TEXT_DARK, weight=ft.FontWeight.BOLD)),
+                            ft.DataColumn(ft.Text("Virama (final)", color=TEXT_DARK, weight=ft.FontWeight.BOLD)),
+                            ft.DataColumn(ft.Text("Pronunciation", color=TEXT_DARK, weight=ft.FontWeight.BOLD)),
+                        ],
+                        rows=[
+                            ft.DataRow(cells=[
+                                ft.DataCell(ft.Text(item["label"], color=TEXT_DARK, weight=ft.FontWeight.W_600)),
+                                ft.DataCell(ft.Text(item["a"], size=20, color=GREEN_PRIMARY)),
+                                ft.DataCell(ft.Text(item["ei"], size=20, color=GREEN_PRIMARY)),
+                                ft.DataCell(ft.Text(item["ou"], size=20, color=GREEN_PRIMARY)),
+                                ft.DataCell(ft.Text(item["final"], size=20, color=GREEN_PRIMARY)),
+                                ft.DataCell(ft.Text(item["pronunciation"], size=12, color=TEXT_MID)),
+                            ])
+                            for item in filtered_consonants
+                        ],
+                    ),
+                ], scroll=ft.ScrollMode.AUTO)
+
+            filtered_custom = [
+                row for row in custom_rows
+                if not query or query in str(row["latin"]).lower() or query in str(row["description"]).lower()
+            ]
+            guide_host.controls.extend([
+                ft.Text("Consonants & kudlit variations", size=15, weight=ft.FontWeight.W_600, color=TEXT_MID),
+                consonant_view if filtered_consonants else ft.Text("No matching characters.", color=TEXT_MUTED),
+                ft.Divider(height=12, color=GREEN_BORDER),
+                ft.Text("Custom character notes", size=18, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+                ft.Row([
+                    ft.DataTable(
+                        heading_row_color=GREEN_LIGHT,
+                        border_radius=12,
+                        columns=[
+                            ft.DataColumn(ft.Text("Latin", color=TEXT_DARK, weight=ft.FontWeight.BOLD)),
+                            ft.DataColumn(ft.Text("Baybayin", color=TEXT_DARK, weight=ft.FontWeight.BOLD)),
+                            ft.DataColumn(ft.Text("Description", color=TEXT_DARK, weight=ft.FontWeight.BOLD)),
+                        ],
+                        rows=[
+                            ft.DataRow(cells=[
+                                ft.DataCell(ft.Text(str(row["latin"]), color=TEXT_DARK)),
+                                ft.DataCell(ft.Text(str(row["baybayin"]), size=18, color=GREEN_PRIMARY)),
+                                ft.DataCell(ft.Text(str(row["description"]), color=TEXT_MID)),
+                            ]) for row in filtered_custom
+                        ],
+                    )
+                ], scroll=ft.ScrollMode.AUTO) if filtered_custom else ft.Text("No matching custom notes.", color=TEXT_MUTED),
+            ])
+            page.update()
+
+        guide_search.on_change = render_guide_sections
+        content.controls.extend([
+            ft.Row([
+                ft.Text("Baybayin chart", size=20, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+                ft.OutlinedButton("How Baybayin works", icon=ft.Icons.INFO_OUTLINE, on_click=show_baybayin_info),
+            ], wrap=True, alignment=ft.MainAxisAlignment.SPACE_BETWEEN, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            ft.Text(
+                "Every consonant carries an inherent 'a'. Add a kudlit above for e/i, below for o/u, or a virama (+) for a final consonant.",
+                size=12,
+                color=TEXT_MUTED,
+            ),
+            guide_search,
+            ft.Text("Vowels", size=15, weight=ft.FontWeight.W_600, color=TEXT_MID),
+            ft.Row(vowel_cards, wrap=True, spacing=10, run_spacing=10),
+            guide_host,
+        ])
+        render_guide_sections()
+        if content_panel:
+            content_panel.visible = True
+        page.update()
+
+    quiz_score = 0
+    quiz_total = 0
+
+    async def show_quiz(_: Any = None) -> None:
+        """Render an interactive Baybayin practice quiz with score tracking."""
+        nonlocal workspace_tab, quiz_score, quiz_total
+        workspace_tab = "quiz"
+        status.value = ""
+        render()
+        content.controls.clear()
+
+        import random
+
+        custom_questions = await state.list_quiz_questions()
+        if custom_questions and random.random() < 0.5:
+            cq = random.choice(custom_questions)
+            opts = [cq["answer"], cq["wrong1"], cq["wrong2"], cq["wrong3"]]
+            random.shuffle(opts)
+            question = {
+                "prompt": cq["prompt"],
+                "options": opts,
+                "answer": cq["answer"],
+                "explanation": cq["explanation"] or f"Correct answer: {cq['answer']}.",
+            }
+        else:
+            question = generate_quiz_question()
+        feedback = ft.Text("", size=13, weight=ft.FontWeight.W_600)
+        score_text = ft.Text(f"Session score: {quiz_score} / {quiz_total}", size=13, color=TEXT_MID, weight=ft.FontWeight.W_600)
+        answered = False
+        option_buttons: list[ft.Button] = []
+
+        async def answer_question(chosen: str) -> None:
+            nonlocal quiz_score, quiz_total, answered
+            if answered:
+                return
+            answered = True
+            quiz_total += 1
+            if chosen == question["answer"]:
+                quiz_score += 1
+                feedback.value = f"Correct! {question['explanation']}"
+                feedback.color = GREEN_PRIMARY
+            else:
+                feedback.value = f"Not quite — answer: {question['answer']}. {question['explanation']}"
+                feedback.color = MAROON
+            score_text.value = f"Session score: {quiz_score} / {quiz_total}"
+            for btn in option_buttons:
+                btn.disabled = True
+            page.update()
+
+        async def save_quiz(_: Any) -> None:
+            nonlocal quiz_score, quiz_total
+            if not state.is_registered:
+                notice("Sign in to save your quiz progress.", True)
+                page.update()
+                return
+            if quiz_total == 0:
+                notice("Answer at least one question first.", True)
+                page.update()
+                return
+            try:
+                await state.record_quiz_score(quiz_score, quiz_total)
+                notice(f"Saved quiz score ({quiz_score}/{quiz_total}).")
+                quiz_score = 0
+                quiz_total = 0
+                await show_quiz(None)
+            except Exception:
+                notice("Could not save quiz score.", True)
+                page.update()
+
+        for opt in question["options"]:
+            btn = ft.Button(
+                str(opt),
+                bgcolor=GREEN_LIGHT,
+                color=TEXT_DARK,
+                on_click=lambda _, choice=str(opt): page.run_task(answer_question, choice),
+            )
+            option_buttons.append(btn)
+
+        content.controls.extend([
+            ft.Row([
+                ft.Text("Baybayin practice quiz", size=20, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+                score_text,
+            ], wrap=True, alignment=ft.MainAxisAlignment.SPACE_BETWEEN, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            ft.Container(
+                padding=16,
+                border_radius=16,
+                bgcolor=GREEN_SURFACE,
+                border=ft.Border.all(1, GREEN_BORDER),
+                content=ft.Column([
+                    ft.Text(str(question["prompt"]), size=16, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+                    ft.Row(option_buttons, wrap=True, spacing=10, run_spacing=10),
+                    feedback,
+                    ft.Row([
+                        pill_button("Next question", show_quiz),
+                        pill_button("Save score", save_quiz, primary=False),
+                    ], wrap=True, spacing=10),
+                ], spacing=12),
+            ),
+        ])
+
+        if state.is_registered:
+            try:
+                past = await state.quiz_scores()
+                if past:
+                    content.controls.append(ft.Text("Recent saved scores", size=15, weight=ft.FontWeight.W_600, color=TEXT_MID))
+                    content.controls.append(
+                        ft.Row([
+                            ft.Container(
+                                padding=ft.Padding.symmetric(horizontal=10, vertical=6),
+                                border_radius=12,
+                                bgcolor=GOLD_LIGHT,
+                                content=ft.Text(f"{row['score']}/{row['total']}", size=12, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+                            )
+                            for row in past[:6]
+                        ], wrap=True, spacing=8)
+                    )
+            except Exception:
+                pass
+
         if content_panel:
             content_panel.visible = True
         page.update()
@@ -609,7 +1264,12 @@ async def main(page: ft.Page) -> None:
             rows = await state.reviews()
             table_rows = []
             for row in rows:
-                note = ft.TextField(label="Private review note", width=220, value=row.get("notes", ""))
+                note = ft.TextField(
+                    label="Private review note",
+                    width=220,
+                    value=row.get("notes", ""),
+                    read_only=state.role not in {"editor", "admin"},
+                )
                 pending = row["status"] == "pending"
 
                 async def decide(status_value: str, review_id: int, note_field: ft.TextField) -> None:
@@ -630,11 +1290,16 @@ async def main(page: ft.Page) -> None:
                         notice("Review request could not be deleted.", True)
                         page.update()
 
-                actions = ft.Row([
-                    ft.TextButton("Approve", on_click=lambda _, rid=row["id"], field=note: page.run_task(decide, "approved", rid, field), disabled=not pending),
-                    ft.TextButton("Reject", on_click=lambda _, rid=row["id"], field=note: page.run_task(decide, "rejected", rid, field), disabled=not pending),
-                    ft.TextButton("Delete", on_click=lambda _, rid=row["id"]: page.run_task(remove_review, rid)),
-                ], wrap=True)
+                review_buttons = []
+                if state.role in {"editor", "admin"}:
+                    review_buttons.extend([
+                        ft.TextButton("Approve", on_click=lambda _, rid=row["id"], field=note: page.run_task(decide, "approved", rid, field), disabled=not pending),
+                        ft.TextButton("Reject", on_click=lambda _, rid=row["id"], field=note: page.run_task(decide, "rejected", rid, field), disabled=not pending),
+                    ])
+                review_buttons.append(
+                    ft.TextButton("Delete", on_click=lambda _, rid=row["id"]: page.run_task(remove_review, rid))
+                )
+                actions = ft.Row(review_buttons, wrap=True)
                 table_rows.append(ft.DataRow(cells=[
                     ft.DataCell(ft.Text(str(row["source_text"]), color=TEXT_DARK)),
                     ft.DataCell(ft.Text(str(row["result_text"]), color=GREEN_PRIMARY)),
@@ -651,6 +1316,168 @@ async def main(page: ft.Page) -> None:
                 content.controls.append(ft.Text("No review requests yet.", color=TEXT_MUTED))
         except Exception:
             content.controls.append(ft.Text("Review requests are unavailable for this account.", color=MAROON))
+
+        if state.role in {"editor", "admin"}:
+            wotd_word = ft.TextField(label="Filipino word", width=160)
+            wotd_meaning = ft.TextField(label="Meaning", width=240)
+
+            async def create_wotd(_: Any) -> None:
+                try:
+                    await state.add_word_of_day(wotd_word.value or "", wotd_meaning.value or "")
+                    notice("Word of the day added.")
+                    await show_reviews(None)
+                except Exception as exc:
+                    notice(str(exc) if isinstance(exc, ValueError) else "Could not add word of the day.", True)
+                    page.update()
+
+            async def remove_wotd(item_id: int) -> None:
+                try:
+                    await state.delete_word_of_day(item_id)
+                    notice("Word of the day deleted.")
+                    await show_reviews(None)
+                except Exception:
+                    notice("Could not delete word of the day.", True)
+                    page.update()
+
+            q_prompt = ft.TextField(label="Quiz prompt", width=260)
+            q_answer = ft.TextField(label="Correct answer", width=140)
+            q_w1 = ft.TextField(label="Wrong option 1", width=140)
+            q_w2 = ft.TextField(label="Wrong option 2", width=140)
+            q_w3 = ft.TextField(label="Wrong option 3", width=140)
+            q_exp = ft.TextField(label="Explanation (optional)", width=260)
+
+            async def create_quiz_q(_: Any) -> None:
+                try:
+                    await state.add_quiz_question(
+                        q_prompt.value or "", q_answer.value or "",
+                        q_w1.value or "", q_w2.value or "", q_w3.value or "", q_exp.value or "",
+                    )
+                    notice("Quiz question added.")
+                    await show_reviews(None)
+                except Exception as exc:
+                    notice(str(exc) if isinstance(exc, ValueError) else "Could not add quiz question.", True)
+                    page.update()
+
+            async def remove_quiz_q(item_id: int) -> None:
+                try:
+                    await state.delete_quiz_question(item_id)
+                    notice("Quiz question deleted.")
+                    await show_reviews(None)
+                except Exception:
+                    notice("Could not delete quiz question.", True)
+                    page.update()
+
+            wotd_rows = await state.list_word_of_day()
+            quiz_rows = await state.list_quiz_questions()
+            content.controls.extend([
+                ft.Divider(height=16, color=GREEN_BORDER),
+                ft.Text("Editor content management", size=18, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+                ft.Text("Custom Word of the Day", size=14, weight=ft.FontWeight.W_600, color=TEXT_MID),
+                ft.Row([wotd_word, wotd_meaning, pill_button("Add word", create_wotd)], wrap=True, spacing=8, run_spacing=8),
+                *[
+                    ft.Row([
+                        ft.Text(f"{r['word']} ({to_baybayin(r['word'])}) — {r['meaning']}", color=TEXT_DARK, expand=True),
+                        ft.TextButton("Delete", on_click=lambda _, rid=r["id"]: page.run_task(remove_wotd, rid)),
+                    ])
+                    for r in wotd_rows
+                ],
+                ft.Text("Custom Quiz Questions", size=14, weight=ft.FontWeight.W_600, color=TEXT_MID),
+                ft.Row([q_prompt, q_answer, q_w1, q_w2, q_w3, q_exp, pill_button("Add question", create_quiz_q)], wrap=True, spacing=8, run_spacing=8),
+                *[
+                    ft.Row([
+                        ft.Text(f"{r['prompt']} → {r['answer']}", color=TEXT_DARK, expand=True),
+                        ft.TextButton("Delete", on_click=lambda _, rid=r["id"]: page.run_task(remove_quiz_q, rid)),
+                    ])
+                    for r in quiz_rows
+                ],
+            ])
+
+        if content_panel:
+            content_panel.visible = True
+        page.update()
+
+    async def show_audit(_: Any = None) -> None:
+        """Render the tamper-evident audit trail for administrators."""
+        nonlocal workspace_tab
+        if not state.is_admin:
+            notice("Admin access required.", True)
+            page.update()
+            return
+        workspace_tab = "audit"
+        status.value = ""
+        render()
+        mobile = is_mobile()
+        content.controls.clear()
+
+        async def run_verify(_: Any) -> None:
+            try:
+                ok, bad_id = await state.verify_audit()
+                if ok:
+                    notice("Audit chain intact.")
+                else:
+                    notice(f"Audit chain invalid at entry {bad_id}.", True)
+            except Exception:
+                notice("Audit verification failed.", True)
+            page.update()
+
+        content.controls.append(
+            ft.Row([
+                ft.Text("Audit trail", size=20, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+                pill_button("Verify audit chain", run_verify),
+            ], wrap=True, alignment=ft.MainAxisAlignment.SPACE_BETWEEN, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+        )
+        try:
+            rows = await state.audit_rows()
+            if not rows:
+                content.controls.append(ft.Text("No audit events recorded yet.", color=TEXT_MUTED))
+            elif mobile:
+                for row in rows[:50]:
+                    content.controls.append(
+                        ft.Container(
+                            padding=12,
+                            border_radius=12,
+                            bgcolor=GREEN_SURFACE,
+                            border=ft.Border.all(1, GREEN_BORDER),
+                            content=ft.Column([
+                                ft.Row([
+                                    ft.Text(str(row.get("action", "")), weight=ft.FontWeight.BOLD, color=TEXT_DARK, expand=True),
+                                    ft.Text(str(row.get("outcome", "")), size=12, color=GREEN_PRIMARY if row.get("outcome") == "OK" else MAROON),
+                                ]),
+                                ft.Text(f"Target: {row.get('target', '')} | User ID: {row.get('actor_id', '')}", size=12, color=TEXT_MID),
+                                ft.Text(str(row.get("stamp", "")), size=11, color=TEXT_MUTED),
+                            ], spacing=4),
+                        )
+                    )
+            else:
+                content.controls.append(
+                    ft.Row([
+                        ft.DataTable(
+                            heading_row_color=GREEN_LIGHT,
+                            border_radius=12,
+                            columns=[
+                                ft.DataColumn(ft.Text("ID", color=TEXT_DARK, weight=ft.FontWeight.BOLD)),
+                                ft.DataColumn(ft.Text("Actor", color=TEXT_DARK, weight=ft.FontWeight.BOLD)),
+                                ft.DataColumn(ft.Text("Action", color=TEXT_DARK, weight=ft.FontWeight.BOLD)),
+                                ft.DataColumn(ft.Text("Target", color=TEXT_DARK, weight=ft.FontWeight.BOLD)),
+                                ft.DataColumn(ft.Text("Outcome", color=TEXT_DARK, weight=ft.FontWeight.BOLD)),
+                                ft.DataColumn(ft.Text("Time", color=TEXT_DARK, weight=ft.FontWeight.BOLD)),
+                            ],
+                            rows=[
+                                ft.DataRow(cells=[
+                                    ft.DataCell(ft.Text(str(row.get("id", "")), color=TEXT_MID)),
+                                    ft.DataCell(ft.Text(str(row.get("actor_id", "")), color=TEXT_MID)),
+                                    ft.DataCell(ft.Text(str(row.get("action", "")), color=TEXT_DARK)),
+                                    ft.DataCell(ft.Text(str(row.get("target", "")), color=TEXT_MID)),
+                                    ft.DataCell(ft.Text(str(row.get("outcome", "")), color=GREEN_PRIMARY if row.get("outcome") == "OK" else MAROON)),
+                                    ft.DataCell(ft.Text(str(row.get("stamp", "")), size=11, color=TEXT_MUTED)),
+                                ])
+                                for row in rows[:50]
+                            ],
+                        )
+                    ], scroll=ft.ScrollMode.AUTO)
+                )
+        except Exception:
+            content.controls.append(ft.Text("Audit trail is unavailable for this account.", color=MAROON))
         if content_panel:
             content_panel.visible = True
         page.update()
@@ -727,39 +1554,68 @@ async def main(page: ft.Page) -> None:
         render()
         guides = await state.guide()
         profiles = await state.profiles()
-        admin_password = ft.TextField(label="Re-enter admin password", password=True, can_reveal_password=True, width=260)
-        new_username = ft.TextField(label="New username", width=180)
-        new_user_password = ft.TextField(label="Temporary password", password=True, can_reveal_password=True, width=220)
+        mobile = is_mobile()
+        admin_password = ft.TextField(
+            label="Re-enter admin password",
+            password=True,
+            can_reveal_password=True,
+            width=None if mobile else 260,
+        )
+        new_username = ft.TextField(label="New username", width=160 if mobile else 180)
+        new_user_password = ft.TextField(
+            label="Temporary password",
+            password=True,
+            can_reveal_password=True,
+            width=180 if mobile else 220,
+        )
         new_user_role = ft.Dropdown(
-            label="New account role", value="translator", width=180,
-            options=[ft.dropdown.Option(r) for r in ("translator", "reviewer", "auditor", "admin")],
+            label="New account role", value="user", width=160 if mobile else 180,
+            options=[ft.dropdown.Option(r) for r in ("user", "contributor", "editor", "admin")],
         )
 
         async def add_account(_: Any) -> None:
+            if not (admin_password.value or ""):
+                notice("Enter your current admin password in 'Re-enter admin password' first.", True)
+                page.update()
+                return
             try:
                 await state.create_user(
                     admin_password.value or "", new_username.value or "",
-                    new_user_password.value or "", new_user_role.value or "translator",
+                    new_user_password.value or "", new_user_role.value or "user",
                 )
                 admin_password.value = ""
                 new_user_password.value = ""
                 notice("Account created.")
                 await admin_panel(None)
+            except (ValueError, PermissionDenied) as exc:
+                notice(str(exc), True)
+                page.update()
             except Exception:
                 notice("Account could not be created. Check the values and current admin password.", True)
                 page.update()
 
         async def change_account_role(user_id: int, role: str) -> None:
+            if not (admin_password.value or ""):
+                notice("Enter your current admin password in 'Re-enter admin password' first.", True)
+                page.update()
+                return
             try:
                 await state.set_role(user_id, role, admin_password.value or "")
                 admin_password.value = ""
                 notice("Role updated.")
                 await admin_panel(None)
+            except (ValueError, PermissionDenied) as exc:
+                notice(str(exc), True)
+                page.update()
             except Exception:
                 notice("Role change was denied. Check the current admin password and target account.", True)
                 page.update()
 
         async def toggle_account(user_id: int, active: bool) -> None:
+            if not (admin_password.value or ""):
+                notice("Enter your current admin password in 'Re-enter admin password' first.", True)
+                page.update()
+                return
             try:
                 if active:
                     await state.deactivate_user(admin_password.value or "", user_id)
@@ -768,16 +1624,26 @@ async def main(page: ft.Page) -> None:
                 admin_password.value = ""
                 notice("Account status updated.")
                 await admin_panel(None)
+            except (ValueError, PermissionDenied) as exc:
+                notice(str(exc), True)
+                page.update()
             except Exception:
                 notice("Account status change was denied. Check the current admin password.", True)
                 page.update()
 
         async def reset_account_password(user_id: int, new_password: str) -> None:
+            if not (admin_password.value or ""):
+                notice("Enter your current admin password in 'Re-enter admin password' first.", True)
+                page.update()
+                return
             try:
                 await state.reset_password(admin_password.value or "", user_id, new_password)
                 admin_password.value = ""
                 notice("Password reset.")
                 await admin_panel(None)
+            except (ValueError, PermissionDenied) as exc:
+                notice(str(exc), True)
+                page.update()
             except Exception:
                 notice("Password reset was denied. Check the password policy and current admin password.", True)
                 page.update()
@@ -792,79 +1658,188 @@ async def main(page: ft.Page) -> None:
                 page.update()
 
         guide_rows = []
+        guide_cards = []
         for row in guides:
-            latin_edit = ft.TextField(value=str(row["latin"]), width=120)
-            bay_edit = ft.TextField(value=str(row["baybayin"]), width=120)
-            description_edit = ft.TextField(value=str(row["description"]), width=200)
-            guide_rows.append(ft.DataRow(cells=[
-                ft.DataCell(latin_edit),
-                ft.DataCell(bay_edit),
-                ft.DataCell(description_edit),
-                ft.DataCell(ft.Row([
-                    ft.TextButton("Save", on_click=lambda _, rid=row["id"], a=latin_edit, b=bay_edit, d=description_edit: page.run_task(save_guide, rid, a, b, d)),
-                    ft.TextButton("Delete", on_click=lambda _, rid=row["id"]: page.run_task(delete_guide, rid)),
-                ])),
-            ]))
+            latin_edit = ft.TextField(label="Latin" if mobile else None, value=str(row["latin"]), width=110 if mobile else 120)
+            bay_edit = ft.TextField(label="Baybayin" if mobile else None, value=str(row["baybayin"]), width=110 if mobile else 120)
+            description_edit = ft.TextField(label="Description" if mobile else None, value=str(row["description"]), width=220 if mobile else 200)
+            guide_actions = ft.Row([
+                ft.TextButton("Save", on_click=lambda _, rid=row["id"], a=latin_edit, b=bay_edit, d=description_edit: page.run_task(save_guide, rid, a, b, d)),
+                ft.TextButton("Delete", on_click=lambda _, rid=row["id"]: page.run_task(delete_guide, rid)),
+            ], spacing=6)
+            if mobile:
+                guide_cards.append(ft.Container(
+                    padding=12,
+                    border_radius=14,
+                    bgcolor=GREEN_SURFACE,
+                    border=ft.Border.all(1, GREEN_BORDER),
+                    content=ft.Column([
+                        ft.Row([latin_edit, bay_edit], wrap=True, spacing=8, run_spacing=8),
+                        description_edit,
+                        guide_actions,
+                    ], spacing=8),
+                ))
+            else:
+                guide_rows.append(ft.DataRow(cells=[
+                    ft.DataCell(latin_edit),
+                    ft.DataCell(bay_edit),
+                    ft.DataCell(description_edit),
+                    ft.DataCell(guide_actions),
+                ]))
+
         profile_rows = []
+        profile_cards = []
         for row in profiles:
-            role = row["role"] or "translator"
-            reset_field = ft.TextField(label="New password", password=True, width=150)
-            profile_rows.append(ft.DataRow(cells=[
-                ft.DataCell(ft.Text(str(row.get("username", "")), color=TEXT_DARK)),
-                ft.DataCell(ft.Text(str(role), color=TEXT_MID)),
-                ft.DataCell(ft.Text("Active" if row["active"] else "Inactive", color=TEXT_MID)),
-                ft.DataCell(ft.Dropdown(
-                    value=role,
-                    options=[ft.dropdown.Option(r) for r in ("admin", "translator", "reviewer", "auditor")],
-                    on_select=lambda e, uid=row["id"]: page.run_task(change_account_role, uid, e.control.value),
-                    width=150,
-                )),
-                ft.DataCell(ft.Row([
-                    ft.TextButton("Deactivate" if row["active"] else "Reactivate",
-                                  on_click=lambda _, uid=row["id"], active=row["active"]: page.run_task(toggle_account, uid, active)),
-                    reset_field,
-                    ft.TextButton("Reset password",
-                                  on_click=lambda _, uid=row["id"], field=reset_field: page.run_task(reset_account_password, uid, field.value or "")),
-                ], wrap=True)),
-            ]))
-        latin = ft.TextField(label="Latin", border=input_border(GREEN_BORDER), color=TEXT_DARK)
-        bay = ft.TextField(label="Baybayin", border=input_border(GREEN_BORDER), color=TEXT_DARK)
-        description = ft.TextField(label="Description", border=input_border(GREEN_BORDER), color=TEXT_DARK)
+            role = row["role"] or "user"
+            reset_field = ft.TextField(label="New password", password=True, can_reveal_password=True, width=160 if mobile else 150)
+            role_dropdown = ft.Dropdown(
+                label="Role" if mobile else None,
+                value=role,
+                options=[ft.dropdown.Option(r) for r in ("user", "contributor", "editor", "admin")],
+                on_select=lambda e, uid=row["id"]: page.run_task(change_account_role, uid, e.control.value),
+                width=150,
+            )
+            toggle_btn = ft.TextButton(
+                "Deactivate" if row["active"] else "Reactivate",
+                on_click=lambda _, uid=row["id"], active=row["active"]: page.run_task(toggle_account, uid, active),
+            )
+            reset_btn = ft.TextButton(
+                "Reset password",
+                on_click=lambda _, uid=row["id"], field=reset_field: page.run_task(reset_account_password, uid, field.value or ""),
+            )
+            if mobile:
+                status_text = "Active" if row["active"] else "Inactive"
+                profile_cards.append(ft.Container(
+                    padding=14,
+                    border_radius=14,
+                    bgcolor=GREEN_SURFACE,
+                    border=ft.Border.all(1, GREEN_BORDER),
+                    content=ft.Column([
+                        ft.Row([
+                            ft.Text(str(row.get("username", "")), weight=ft.FontWeight.BOLD, color=TEXT_DARK, expand=True),
+                            ft.Container(
+                                padding=ft.Padding.symmetric(horizontal=8, vertical=3),
+                                border_radius=10,
+                                bgcolor=GREEN_LIGHT if row["active"] else MAROON_LIGHT,
+                                content=ft.Text(
+                                    status_text,
+                                    size=11,
+                                    color=GREEN_PRIMARY if row["active"] else MAROON,
+                                    weight=ft.FontWeight.W_600,
+                                ),
+                            ),
+                        ], vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                        ft.Row([role_dropdown, toggle_btn], wrap=True, spacing=8, run_spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                        ft.Row([reset_field, reset_btn], wrap=True, spacing=8, run_spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                    ], spacing=10),
+                ))
+            else:
+                profile_rows.append(ft.DataRow(cells=[
+                    ft.DataCell(ft.Text(str(row.get("username", "")), color=TEXT_DARK)),
+                    ft.DataCell(ft.Text(str(role), color=TEXT_MID)),
+                    ft.DataCell(ft.Text("Active" if row["active"] else "Inactive", color=TEXT_MID)),
+                    ft.DataCell(role_dropdown),
+                    ft.DataCell(ft.Row(
+                        [toggle_btn, reset_field, reset_btn],
+                        spacing=8,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    )),
+                ]))
+
+        latin = ft.TextField(label="Latin", border=input_border(GREEN_BORDER), color=TEXT_DARK, width=140 if mobile else None)
+        bay = ft.TextField(label="Baybayin", border=input_border(GREEN_BORDER), color=TEXT_DARK, width=140 if mobile else None)
+        description = ft.TextField(label="Description", border=input_border(GREEN_BORDER), color=TEXT_DARK, width=220 if mobile else None)
 
         async def add(_: Any) -> None:
             await state.add_guide(latin.value or "", bay.value or "", description.value or "")
             await admin_panel(None)
 
-        content.controls.clear()
-        content.controls.append(ft.Text("Admin panel", size=20, weight=ft.FontWeight.BOLD, color=TEXT_DARK))
-        content.controls.extend([
-            ft.Text("Character guide CRUD", color=TEXT_MID, weight=ft.FontWeight.W_600),
-            ft.Row([latin, bay, description, ft.Button("Add", on_click=add, bgcolor=GREEN_PRIMARY, color=WHITE)], scroll=ft.ScrollMode.AUTO),
-            ft.Row([
+        guides_section = (
+            ft.Column(guide_cards, spacing=10)
+            if mobile
+            else ft.Row([
                 ft.DataTable(
                     heading_row_color=GREEN_LIGHT,
                     border_radius=12,
+                    data_row_min_height=60,
+                    data_row_max_height=76,
                     columns=[ft.DataColumn(ft.Text("Latin")), ft.DataColumn(ft.Text("Baybayin")),
                              ft.DataColumn(ft.Text("Description")), ft.DataColumn(ft.Text("Actions"))],
                     rows=guide_rows,
                 ),
-            ], scroll=ft.ScrollMode.AUTO),
-            ft.Text("User role management", color=TEXT_MID, weight=ft.FontWeight.W_600),
-            ft.Row([admin_password], wrap=True),
-            ft.Text("Create a user account", color=TEXT_MID),
-            ft.Row([new_username, new_user_password, new_user_role,
-                    ft.Button("Create user", on_click=add_account, bgcolor=GREEN_PRIMARY, color=WHITE)],
-                   scroll=ft.ScrollMode.AUTO),
-            ft.Row([
+            ], scroll=ft.ScrollMode.AUTO)
+        )
+        profiles_section = (
+            ft.Column(profile_cards, spacing=10)
+            if mobile
+            else ft.Row([
                 ft.DataTable(
                     heading_row_color=GREEN_LIGHT,
                     border_radius=12,
+                    data_row_min_height=60,
+                    data_row_max_height=76,
                     columns=[ft.DataColumn(ft.Text("Username")), ft.DataColumn(ft.Text("Role")),
                              ft.DataColumn(ft.Text("Status")), ft.DataColumn(ft.Text("Set role")),
                              ft.DataColumn(ft.Text("Account actions"))],
                     rows=profile_rows,
                 ),
-            ], scroll=ft.ScrollMode.AUTO),
+            ], scroll=ft.ScrollMode.AUTO)
+        )
+
+        stats = await state.analytics()
+        stat_cards = ft.Row([
+            ft.Container(
+                padding=12,
+                border_radius=14,
+                bgcolor=GREEN_SURFACE,
+                border=ft.Border.all(1, GREEN_BORDER),
+                width=145,
+                content=ft.Column([
+                    ft.Text(label, size=11, color=TEXT_MUTED, weight=ft.FontWeight.W_600),
+                    ft.Text(str(value), size=20, color=GREEN_PRIMARY, weight=ft.FontWeight.BOLD),
+                ], spacing=2),
+            )
+            for label, value in (
+                ("Users", f"{stats['active_users']}/{stats['users']}"),
+                ("Translations", stats["translations"]),
+                ("Favorites", stats["favorites"]),
+                ("Pending reviews", stats["pending_reviews"]),
+                ("Quiz attempts", stats["quiz_attempts"]),
+                ("Guide entries", stats["glossaries"]),
+            )
+        ], wrap=True, spacing=10, run_spacing=10)
+
+        content.controls.clear()
+        content.controls.append(ft.Text("Admin panel", size=20, weight=ft.FontWeight.BOLD, color=TEXT_DARK))
+        content.controls.extend([
+            ft.Text("Analytics summary", color=TEXT_MID, weight=ft.FontWeight.W_600),
+            stat_cards,
+            ft.Text("Character guide CRUD", color=TEXT_MID, weight=ft.FontWeight.W_600),
+            ft.Row(
+                [latin, bay, description, ft.Button("Add", on_click=add, bgcolor=GREEN_PRIMARY, color=WHITE)],
+                wrap=True,
+                spacing=10,
+                run_spacing=10,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            guides_section,
+            ft.Text("User role management", color=TEXT_MID, weight=ft.FontWeight.W_600),
+            ft.Text(
+                "Enter your current admin password first before creating users, changing roles, deactivating, or resetting passwords (12+ chars).",
+                size=12,
+                color=TEXT_MUTED,
+            ),
+            ft.Row([admin_password], wrap=True),
+            ft.Text("Create a user account", color=TEXT_MID),
+            ft.Row(
+                [new_username, new_user_password, new_user_role,
+                 ft.Button("Create user", on_click=add_account, bgcolor=GREEN_PRIMARY, color=WHITE)],
+                wrap=True,
+                spacing=10,
+                run_spacing=10,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            profiles_section,
         ])
         if content_panel:
             content_panel.visible = True
@@ -1113,10 +2088,9 @@ async def main(page: ft.Page) -> None:
         # ══════════════════════════════════════════════════════════════════════
         # WORKSPACE
         # ══════════════════════════════════════════════════════════════════════
-        actions = [
-            pill_button("Translate", translate),
-            pill_button("Save translation", save, primary=False),
-        ]
+        actions = [pill_button("Translate", translate)]
+        if state.role in {"user", "contributor", "admin"} or not state.is_registered:
+            actions.append(pill_button("Save translation", save, primary=False))
         role_badge = ft.Container(
             padding=ft.Padding.symmetric(horizontal=12, vertical=6),
             border_radius=20,
@@ -1184,14 +2158,20 @@ async def main(page: ft.Page) -> None:
             bgcolor=WHITE, border=ft.Border.all(2, GOLD),
             content=ft.Column([
                 ft.Row([
-                    ft.Text("Baybayin result", size=15, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
-                    ft.Container(
-                        padding=ft.Padding.symmetric(horizontal=8, vertical=3),
-                        border_radius=10,
-                        bgcolor=GOLD_LIGHT,
-                        content=ft.Text("OUTPUT", size=9, color=GOLD_HOVER, weight=ft.FontWeight.BOLD),
-                    ),
-                ], spacing=8),
+                    ft.Row([
+                        ft.Text("Baybayin result", size=15, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+                        ft.Container(
+                            padding=ft.Padding.symmetric(horizontal=8, vertical=3),
+                            border_radius=10,
+                            bgcolor=GOLD_LIGHT,
+                            content=ft.Text("OUTPUT", size=9, color=GOLD_HOVER, weight=ft.FontWeight.BOLD),
+                        ),
+                    ], spacing=8),
+                    ft.Row([
+                        ft.IconButton(icon=ft.Icons.COPY, tooltip="Copy output", icon_color=GREEN_PRIMARY, on_click=copy_output),
+                        ft.IconButton(icon=ft.Icons.IMAGE, tooltip="Export PNG card", icon_color=GREEN_PRIMARY, on_click=export_card),
+                    ], spacing=2),
+                ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN, vertical_alignment=ft.CrossAxisAlignment.CENTER),
                 output_text,
             ], spacing=10),
         )
@@ -1239,16 +2219,60 @@ async def main(page: ft.Page) -> None:
                 role_badge,
             ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN)
 
+        custom_wotd = services.list_word_of_day(db)
+        if custom_wotd:
+            picked = custom_wotd[0]
+            wotd = {"word": picked["word"], "baybayin": to_baybayin(picked["word"], "virama"), "meaning": picked["meaning"]}
+        else:
+            wotd = get_word_of_the_day()
+
+        async def load_wotd(_: Any) -> None:
+            direction.value = "fil_to_bay"
+            mode.visible = True
+            input_text.value = wotd["word"]
+            await translate(None)
+
+        wotd_card = ft.Container(
+            padding=14,
+            border_radius=16,
+            bgcolor=GOLD_LIGHT,
+            border=ft.Border.all(1, GOLD),
+            content=ft.Row([
+                ft.Column([
+                    ft.Text("WORD OF THE DAY", size=10, weight=ft.FontWeight.BOLD, color=GOLD_HOVER),
+                    ft.Row([
+                        ft.Text(wotd["word"], size=16, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+                        ft.Text("→", size=14, color=TEXT_MUTED),
+                        ft.Text(wotd["baybayin"], size=20, weight=ft.FontWeight.BOLD, color=GREEN_PRIMARY),
+                    ], wrap=True, spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                    ft.Text(wotd["meaning"], size=12, color=TEXT_MID),
+                ], spacing=3, expand=True),
+                pill_button("Try word", load_wotd, primary=False),
+            ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+        )
+
         translator_body = ft.Column([
             welcome_banner,
-            pill_button("📷  Scan image", toggle_scan_panel, primary=False),
+            wotd_card,
+            ft.Row([
+                pill_button("📷  Scan image", toggle_scan_panel, primary=False),
+                ft.OutlinedButton("⌨  Baybayin keyboard", on_click=open_keyboard),
+                ft.OutlinedButton("How Baybayin works", icon=ft.Icons.INFO_OUTLINE, on_click=show_baybayin_info),
+            ], wrap=True, spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
             image_panel,
             ft.ResponsiveRow([input_panel, output_panel], spacing=14, run_spacing=14),
             ft.Container(
                 padding=14, border_radius=18,
                 bgcolor=WHITE, border=ft.Border.all(1, GREEN_BORDER),
-                content=ft.Row([mode, *actions], wrap=True, spacing=10),
+                content=ft.Row(
+                    [direction, mode, auto_translate, *actions],
+                    wrap=True,
+                    spacing=10,
+                    run_spacing=10,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
             ),
+            breakdown_panel,
         ], spacing=14, visible=workspace_tab == "translator")
 
         workspace_main = ft.Column([
@@ -1262,16 +2286,27 @@ async def main(page: ft.Page) -> None:
             # Bottom NavigationBar for thumb-friendly mobile navigation
             destinations = [
                 ft.NavigationBarDestination(icon=ft.Icons.TRANSLATE, label="Translate"),
-                ft.NavigationBarDestination(icon=ft.Icons.HISTORY, label="History"),
-                ft.NavigationBarDestination(icon=ft.Icons.MENU_BOOK, label="Guide"),
             ]
-            tab_handlers = [show_translator, show_history, show_guide]
-            tab_order = ["translator", "history", "guide"]
-            if state.role in {"reviewer", "admin"}:
+            tab_handlers = [show_translator]
+            tab_order = ["translator"]
+            if state.role in {"user", "contributor", "editor", "admin"} or not state.is_registered:
+                destinations.append(ft.NavigationBarDestination(icon=ft.Icons.HISTORY, label="History"))
+                tab_handlers.append(show_history)
+                tab_order.append("history")
+            destinations.append(ft.NavigationBarDestination(icon=ft.Icons.MENU_BOOK, label="Guide"))
+            tab_handlers.append(show_guide)
+            tab_order.append("guide")
+            destinations.append(ft.NavigationBarDestination(icon=ft.Icons.QUIZ, label="Practice"))
+            tab_handlers.append(show_quiz)
+            tab_order.append("quiz")
+            if state.role in {"editor", "admin"}:
                 destinations.append(ft.NavigationBarDestination(icon=ft.Icons.RATE_REVIEW, label="Reviews"))
                 tab_handlers.append(show_reviews)
                 tab_order.append("reviews")
             if state.is_admin:
+                destinations.append(ft.NavigationBarDestination(icon=ft.Icons.FACT_CHECK, label="Audit"))
+                tab_handlers.append(show_audit)
+                tab_order.append("audit")
                 destinations.append(ft.NavigationBarDestination(icon=ft.Icons.ADMIN_PANEL_SETTINGS, label="Admin"))
                 tab_handlers.append(admin_panel)
                 tab_order.append("admin")
@@ -1304,12 +2339,15 @@ async def main(page: ft.Page) -> None:
                 ft.Divider(height=1, color="#2A8F4F"),
                 ft.Text("WORKSPACE", size=10, color=GREEN_LIGHT, weight=ft.FontWeight.W_600),
                 pill_button("Translator", show_translator, primary=workspace_tab == "translator"),
-                pill_button("My history", show_history, primary=workspace_tab == "history"),
-                pill_button("Character guide", show_guide, primary=workspace_tab == "guide"),
             ]
-            if state.role in {"reviewer", "admin"}:
+            if state.role in {"user", "contributor", "editor", "admin"} or not state.is_registered:
+                sidebar_controls.append(pill_button("My history", show_history, primary=workspace_tab == "history"))
+            sidebar_controls.append(pill_button("Character guide", show_guide, primary=workspace_tab == "guide"))
+            sidebar_controls.append(pill_button("Practice quiz", show_quiz, primary=workspace_tab == "quiz"))
+            if state.role in {"editor", "admin"}:
                 sidebar_controls.append(pill_button("Reviews", show_reviews, primary=workspace_tab == "reviews"))
             if state.is_admin:
+                sidebar_controls.append(pill_button("Audit trail", show_audit, primary=workspace_tab == "audit"))
                 sidebar_controls.append(pill_button("Admin panel", admin_panel, primary=workspace_tab == "admin"))
             sidebar_controls.extend([
                 ft.Container(expand=True),

@@ -8,18 +8,23 @@ class PermissionDenied(Exception):
 
 
 ROLE_PERMISSIONS = {
-    "translator": [
+    "user": [
+        "translation:create", "translation:read", "translation:update", "translation:delete",
+        "glossary:read",
+    ],
+    "contributor": [
         "translation:create", "translation:read", "translation:update", "translation:delete",
         "review:create", "glossary:read",
     ],
-    "reviewer": [
+    "editor": [
         "translation:read", "review:read", "review:approve", "review:delete",
         "glossary:create", "glossary:read", "glossary:update", "glossary:delete",
     ],
-    "auditor": ["audit:read", "audit:verify"],
     "admin": [
-        "user:read", "user:manage", "glossary:create", "glossary:read", "glossary:update",
-        "glossary:delete", "translation:read", "review:read", "review:delete",
+        "user:read", "user:manage",
+        "translation:create", "translation:read", "translation:update", "translation:delete",
+        "review:create", "review:read", "review:approve", "review:delete",
+        "glossary:create", "glossary:read", "glossary:update", "glossary:delete",
         "audit:read", "audit:verify",
     ],
 }
@@ -67,4 +72,5 @@ def require(permission):
 def ensure_not_last_admin(db, user_id):
     """Reject removal or deactivation of the final active administrator."""
     row = db.execute('SELECT COUNT(*) n FROM users u JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id WHERE u.active=1 AND r.name="admin" AND u.id<>?', (user_id,)).fetchone()
-    if row['n'] < 1: raise PermissionDenied('Cannot remove the last active admin')
+    if row['n'] < 1: raise PermissionDenied('Cannot remove the last active admin')
+

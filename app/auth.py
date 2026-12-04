@@ -61,10 +61,10 @@ def verify_password(plain: str, stored_hash: str) -> bool:
 
 
 def register_user(db, username: str, password: str) -> int:
-    """Create a self-registered translator account and append its audit event."""
+    """Create a self-registered user account and append its audit event."""
     username = _validate_username(username)
     password_hash = hash_password(password)
-    role = db.execute("SELECT id FROM roles WHERE name = ?", ("translator",)).fetchone()
+    role = db.execute("SELECT id FROM roles WHERE name = ?", ("user",)).fetchone()
     if role is None:
         raise RuntimeError("Database roles are not initialized")
     cursor = db.execute(

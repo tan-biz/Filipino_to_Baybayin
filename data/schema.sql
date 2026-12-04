@@ -4,11 +4,15 @@ CREATE TABLE IF NOT EXISTS roles(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NU
 CREATE TABLE IF NOT EXISTS permissions(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL);
 CREATE TABLE IF NOT EXISTS user_roles(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, role_id INTEGER NOT NULL REFERENCES roles(id), PRIMARY KEY(user_id,role_id));
 CREATE TABLE IF NOT EXISTS role_permissions(role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE, permission_id INTEGER NOT NULL REFERENCES permissions(id) ON DELETE CASCADE, PRIMARY KEY(role_id,permission_id));
-CREATE TABLE IF NOT EXISTS translations(id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL REFERENCES users(id), source_text TEXT NOT NULL, result_text TEXT NOT NULL, final_consonant TEXT NOT NULL CHECK(final_consonant IN('virama','drop')), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS translations(id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL REFERENCES users(id), source_text TEXT NOT NULL, result_text TEXT NOT NULL, final_consonant TEXT NOT NULL CHECK(final_consonant IN('virama','drop')), favorite INTEGER NOT NULL DEFAULT 0 CHECK(favorite IN(0,1)), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS glossaries(id INTEGER PRIMARY KEY, latin TEXT NOT NULL UNIQUE, baybayin TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS review_requests(id INTEGER PRIMARY KEY, translation_id INTEGER NOT NULL REFERENCES translations(id) ON DELETE CASCADE, requested_by INTEGER NOT NULL REFERENCES users(id), reviewed_by INTEGER REFERENCES users(id), status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN('pending','approved','rejected')), notes_enc TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS audit_log(id INTEGER PRIMARY KEY, stamp TEXT NOT NULL, actor_id INTEGER REFERENCES users(id), action TEXT NOT NULL, target TEXT NOT NULL, outcome TEXT NOT NULL, prev_hash TEXT NOT NULL, entry_hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS revoked_tokens(jti TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS quiz_scores(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, score INTEGER NOT NULL, total INTEGER NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS word_of_day(id INTEGER PRIMARY KEY, word TEXT NOT NULL UNIQUE, meaning TEXT NOT NULL, created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS quiz_questions(id INTEGER PRIMARY KEY, prompt TEXT NOT NULL, answer TEXT NOT NULL, wrong1 TEXT NOT NULL, wrong2 TEXT NOT NULL, wrong3 TEXT NOT NULL, explanation TEXT NOT NULL DEFAULT '', created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS idx_translation_owner ON translations(owner_id);
-CREATE INDEX IF NOT EXISTS idx_audit_stamp ON audit_log(stamp);CREATE UNIQUE INDEX IF NOT EXISTS idx_review_requester_translation ON review_requests(translation_id, requested_by);
+CREATE INDEX IF NOT EXISTS idx_audit_stamp ON audit_log(stamp);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_review_requester_translation ON review_requests(translation_id, requested_by);
 

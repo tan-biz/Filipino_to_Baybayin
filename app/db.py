@@ -27,6 +27,11 @@ def init_db(db):
     """Create the project's schema in an open SQLite connection."""
     schema = Path(__file__).resolve().parent.parent / 'data' / 'schema.sql'
     db.executescript(schema.read_text(encoding='utf-8'))
+    columns = {row["name"] for row in db.execute("PRAGMA table_info(translations)").fetchall()}
+    if "favorite" not in columns:
+        db.execute(
+            "ALTER TABLE translations ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0 CHECK(favorite IN(0,1))"
+        )
     db.commit()
 
 def backup_db(src_path, dest_path):
@@ -52,7 +57,8 @@ def restore_db(backup_path, target_path):
     src = sqlite3.connect(backup_path)
     dst = sqlite3.connect(target_path)
     try:
-        src.backup(dst)        dst.commit()
+        src.backup(dst)
+        dst.commit()
     finally:
         dst.close()
         src.close()

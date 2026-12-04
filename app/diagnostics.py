@@ -39,14 +39,14 @@ def main() -> None:
                 (row["id"],),
             ).fetchone()
         )
-        translator_role_exists = bool(
-            db.execute("SELECT 1 FROM roles WHERE name = 'translator'").fetchone()
+        user_role_exists = bool(
+            db.execute("SELECT 1 FROM roles WHERE name = 'user'").fetchone()
         )
         print(f"Admin username configured: {bool(admin_username)}")
         print(f"Admin account exists: {bool(row)}")
         print(f"Admin account is active: {bool(row and row['active'])}")
         print(f"Admin role assigned: {has_admin_role}")
-        print(f"Translator role initialized: {translator_role_exists}")
+        print(f"Default user role initialized: {user_role_exists}")
         print(
             "Configured password matches admin account: "
             f"{bool(row and verify_password(admin_password, row['pw_hash']))}"
