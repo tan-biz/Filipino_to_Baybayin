@@ -32,22 +32,27 @@ ROLE_PERMISSIONS = {
 
 def seed_rbac(db) -> None:
     """Ensure the role and permission catalog exists in this database."""
-    for role in ROLE_PERMISSIONS:
-        db.execute("INSERT OR IGNORE INTO roles(name) VALUES(?)", (role,))
-    names = sorted({name for values in ROLE_PERMISSIONS.values() for name in values})
-    for name in names:
-        db.execute("INSERT OR IGNORE INTO permissions(name) VALUES(?)", (name,))
-    for role, permission_names in ROLE_PERMISSIONS.items():
-        role_id = db.execute("SELECT id FROM roles WHERE name = ?", (role,)).fetchone()["id"]
-        for name in permission_names:
-            permission_id = db.execute(
-                "SELECT id FROM permissions WHERE name = ?", (name,)
-            ).fetchone()["id"]
-            db.execute(
-                "INSERT OR IGNORE INTO role_permissions(role_id, permission_id) VALUES(?, ?)",
-                (role_id, permission_id),
-            )
-    db.commit()
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        for role in ROLE_PERMISSIONS:
+            db.execute("INSERT OR IGNORE INTO roles(name) VALUES(?)", (role,))
+        names = sorted({name for values in ROLE_PERMISSIONS.values() for name in values})
+        for name in names:
+            db.execute("INSERT OR IGNORE INTO permissions(name) VALUES(?)", (name,))
+        for role, permission_names in ROLE_PERMISSIONS.items():
+            role_id = db.execute("SELECT id FROM roles WHERE name = ?", (role,)).fetchone()["id"]
+            for name in permission_names:
+                permission_id = db.execute(
+                    "SELECT id FROM permissions WHERE name = ?", (name,)
+                ).fetchone()["id"]
+                db.execute(
+                    "INSERT OR IGNORE INTO role_permissions(role_id, permission_id) VALUES(?, ?)",
+                    (role_id, permission_id),
+                )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
 
 
 def has_permission(db, user_id, permission):

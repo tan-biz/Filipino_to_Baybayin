@@ -110,22 +110,39 @@ def login(db, username: str, password: str) -> tuple[int | None, str]:
         (username.strip()[:80],),
     ).fetchone()
     # The dummy bcrypt check keeps unknown usernames closer in cost to real accounts.
-    password_ok = verify_password(password, row["pw_hash"] if row else _DUMMY_HASH.decode("ascii"))
-    now = time.time()
-    locked = bool(row and row["locked_until"] and row["locked_until"] > now)
-    success = bool(row and row["active"] and not locked and password_ok)
-
-    if row:
-        if success:
-            db.execute("UPDATE users SET failed = 0, locked_until = NULL WHERE id = ?", (row["id"],))
-        else:
-            failures = row["failed"] + 1
-            lock_until = now + LOCKOUT_SECONDS if failures >= MAX_FAILED_ATTEMPTS else row["locked_until"]
-            db.execute(
-                "UPDATE users SET failed = ?, locked_until = ? WHERE id = ?",
-                (failures, lock_until, row["id"]),
-            )
+    password_hash = row["pw_hash"] if row else None
+    password_ok = verify_password(password, password_hash or _DUMMY_HASH.decode("ascii"))
+    user_id = row["id"] if row else None
     try:
+        # Acquire the write reservation before reading mutable lockout state. In
+        # WAL mode a deferred read transaction cannot always upgrade after a
+        # concurrent login has committed (SQLITE_BUSY_SNAPSHOT / database locked).
+        db.execute("BEGIN IMMEDIATE")
+        if user_id is not None:
+            row = db.execute(
+                "SELECT id, pw_hash, active, failed, locked_until FROM users WHERE id = ?",
+                (user_id,),
+            ).fetchone()
+            # A password reset during bcrypt verification invalidates this login.
+            password_ok = password_ok and bool(row and row["pw_hash"] == password_hash)
+        now = time.time()
+        locked = bool(row and row["locked_until"] and row["locked_until"] > now)
+        success = bool(row and row["active"] and not locked and password_ok)
+
+        if row and locked:
+            # Do not extend the lockout on every retry. Otherwise entering the
+            # right password during a lockout continually pushes expiry forward.
+            pass
+        elif row:
+            if success:
+                db.execute("UPDATE users SET failed = 0, locked_until = NULL WHERE id = ?", (row["id"],))
+            else:
+                failures = row["failed"] + 1
+                lock_until = now + LOCKOUT_SECONDS if failures >= MAX_FAILED_ATTEMPTS else row["locked_until"]
+                db.execute(
+                    "UPDATE users SET failed = ?, locked_until = ? WHERE id = ?",
+                    (failures, lock_until, row["id"]),
+                )
         log_event(db, row["id"] if row else None, "auth.login", "account", "OK" if success else "DENIED")
     except Exception:
         db.rollback()

@@ -17,10 +17,13 @@ def get_connection(path: str | os.PathLike[str] | None = None) -> sqlite3.Connec
     """Open SQLite with row objects, foreign keys, WAL, and a bounded wait."""
     target = get_database_path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(target, timeout=10)
+    db = sqlite3.connect(target, timeout=30)
     db.row_factory = sqlite3.Row
+    db.execute('PRAGMA busy_timeout=30000')
     db.execute('PRAGMA foreign_keys=ON')
-    db.execute('PRAGMA journal_mode=WAL')
+    mode = db.execute('PRAGMA journal_mode').fetchone()[0]
+    if str(mode).lower() != 'wal':
+        db.execute('PRAGMA journal_mode=WAL')
     return db
 
 def init_db(db):

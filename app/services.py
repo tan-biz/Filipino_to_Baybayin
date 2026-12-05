@@ -73,15 +73,12 @@ def create_translation(db, token, source_text, result_text, final_consonant="vir
 
 
 def list_translations(db, token) -> list[dict]:
-    """Read permitted translations, limiting ordinary translators to their own."""
+    """Read the authenticated user's own translation history."""
     actor_id = _actor(db, token, "translation:read")
-    if has_permission(db, actor_id, "review:read") or has_permission(db, actor_id, "user:read"):
-        rows = db.execute("SELECT * FROM translations ORDER BY favorite DESC, created_at DESC").fetchall()
-    else:
-        rows = db.execute(
-            "SELECT * FROM translations WHERE owner_id = ? ORDER BY favorite DESC, created_at DESC",
-            (actor_id,),
-        ).fetchall()
+    rows = db.execute(
+        "SELECT * FROM translations WHERE owner_id = ? ORDER BY favorite DESC, created_at DESC",
+        (actor_id,),
+    ).fetchall()
     _record(db, actor_id, "translation.read", "collection")
     return [dict(row) for row in rows]
 

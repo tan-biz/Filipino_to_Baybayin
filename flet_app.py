@@ -3,6 +3,7 @@ import asyncio
 import logging
 import os
 import sqlite3
+import threading
 from typing import Any
 import flet as ft
 try:
@@ -65,6 +66,7 @@ class AppState:
     def __init__(self, db):
         self.db = db
         self.user = None
+        self.username = None
         self.role = 'guest'
         self.token = None
     @property
@@ -77,10 +79,11 @@ class AppState:
             uid=user_from_token(self.token, self.db)
             if uid:
                 self.user=uid
-                row=self.db.execute('SELECT r.name FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=?',(uid,)).fetchone()
-                self.role=row['name'] if row else 'guest'
+                row=self.db.execute('SELECT u.username, r.name FROM users u LEFT JOIN user_roles ur ON ur.user_id=u.id LEFT JOIN roles r ON r.id=ur.role_id WHERE u.id=?',(uid,)).fetchone()
+                self.username=row['username'] if row else None
+                self.role=(row['name'] if row and row['name'] else 'guest')
                 return
-        self.user=None; self.role='guest'; self.token=None
+        self.user=None; self.username=None; self.role='guest'; self.token=None
     async def sign_in(self, username, password):
         """Authenticate an account and retain its short-lived token in memory."""
         uid,token=login(self.db,username,password)
@@ -93,7 +96,7 @@ class AppState:
     async def sign_out(self):
         """Revoke the session token and clear the local UI identity."""
         if self.token: logout(self.token, self.db)
-        self.user,self.role,self.token=None,'guest',None
+        self.user,self.username,self.role,self.token=None,None,'guest',None
     async def save_translation(self, source, result, mode):
         """Save an owned translation through the protected service layer."""
         services.create_translation(self.db,self.token,source,result,mode)
@@ -185,6 +188,26 @@ class AppState:
         """Return aggregate usage analytics for administrators."""
         return services.analytics_summary(self.db, self.token)
 
+_DB_INIT_LOCK = threading.Lock()
+_INITIALIZED_DBS: set[str] = set()
+
+
+def _ensure_db_initialized(db: sqlite3.Connection, db_path: str) -> None:
+    """Run schema, RBAC, and admin seeding once per database path."""
+    with _DB_INIT_LOCK:
+        if db_path in _INITIALIZED_DBS:
+            return
+        init_db(db)
+        seed_rbac(db)
+        try:
+            from data.seed_demo import ensure_admin
+
+            ensure_admin(db)
+        except RuntimeError as exc:
+            logging.warning("Configured admin account was not seeded: %s", exc)
+        _INITIALIZED_DBS.add(db_path)
+
+
 async def main(page: ft.Page) -> None:
     page.title = "ISALIN – Filipino to Baybayin"
     page.theme_mode = ft.ThemeMode.LIGHT
@@ -192,15 +215,9 @@ async def main(page: ft.Page) -> None:
     page.padding = 0
     db = get_connection()
     database_row = db.execute("PRAGMA database_list").fetchone()
-    print("ISALIN database:", os.path.abspath(database_row["file"]))
-    init_db(db)
-    seed_rbac(db)
-    try:
-        from data.seed_demo import ensure_admin
-
-        ensure_admin(db)
-    except RuntimeError as exc:
-        logging.warning("Configured admin account was not seeded: %s", exc)
+    db_path = os.path.abspath(database_row["file"])
+    print("ISALIN database:", db_path)
+    _ensure_db_initialized(db, db_path)
     state = AppState(db)
     view = "landing"
     workspace_tab = "translator"
@@ -276,14 +293,23 @@ async def main(page: ft.Page) -> None:
         ], spacing=8),
     )
     image_preview = ft.Image(src=b"", width=320, height=220, fit=ft.BoxFit.CONTAIN, visible=False)
-    image_name = ft.Text("No image selected", color=TEXT_MUTED, size=13)
+    image_name = ft.Text("Step 1: choose an image or take a photo.", color=TEXT_MUTED, size=13)
     image_bytes: bytes | None = None
-    # Flet Camera is available on Web, Android, and iOS; Windows desktop uses OpenCV.
+    extract_button: ft.Button | None = None
+    capture_button: ft.OutlinedButton | None = None
+    # Use the device camera on web and native mobile; Windows desktop uses OpenCV.
+    use_device_camera = bool(
+        fc
+        and (
+            page.web
+            or (page.platform is not None and page.platform.is_mobile())
+        )
+    )
     camera = fc.Camera(
         preview_enabled=True,
         width=280,
         height=160,
-    ) if fc and page.web else None
+    ) if use_device_camera else None
     desktop_preview = ft.Image(
         src=b"",
         width=300,
@@ -329,7 +355,9 @@ async def main(page: ft.Page) -> None:
         image_bytes = data
         image_preview.src = data
         image_preview.visible = True
-        image_name.value = f"{name} ({len(data):,} bytes)"
+        image_name.value = f"Image ready: {name} · Tap Extract text when ready."
+        if extract_button is not None:
+            extract_button.disabled = False
         if hasattr(page, '_preview_area'):
             page._preview_area.visible = True
         page.update()
@@ -338,9 +366,8 @@ async def main(page: ft.Page) -> None:
         if e.files and e.files[0].bytes:
             selected = e.files[0]
             set_image(selected.bytes, selected.name)
-            await process_image()
         else:
-            notice("No image selected.", True)
+            notice("No image selected.")
         page.update()
 
     file_picker.on_result = handle_image_result
@@ -353,7 +380,6 @@ async def main(page: ft.Page) -> None:
         )
         if files and files[0].bytes:
             set_image(files[0].bytes, files[0].name)
-            await process_image()
         page.update()
 
     def stop_desktop_camera() -> None:
@@ -416,27 +442,38 @@ async def main(page: ft.Page) -> None:
             if cam_running:
                 stop_desktop_camera()
                 camera_host.visible = False
+                capture_button.visible = False
+                capture_button.disabled = True
                 notice("Camera closed.")
                 page.update()
                 return
             try:
                 camera_host.visible = True
                 camera_hint.value = "Starting camera preview..."
+                capture_button.visible = True
+                capture_button.disabled = True
+                capture_button.content = "Starting camera…"
                 page.update()
                 cap = await asyncio.to_thread(open_best_capture)
                 if cap is None:
                     camera_hint.value = "No camera found or camera is in use."
+                    capture_button.content = "Camera unavailable"
                     notice("No camera was found on this device. Check Windows camera privacy settings.", True)
                     page.update()
                     return
                 cam_cap = cap
                 cam_running = True
-                camera_hint.value = "Preview active. Click Capture photo when ready."
+                camera_hint.value = "Preview active. Position the page in the frame, then capture."
+                capture_button.visible = True
+                capture_button.disabled = False
+                capture_button.content = "Capture photo"
                 notice("Camera ready. Capture a photo when the preview appears.")
                 page.update()
                 cam_task = asyncio.create_task(stream_desktop_camera())
             except Exception as exc:
                 camera_hint.value = "Camera could not start."
+                capture_button.content = "Camera unavailable"
+                capture_button.disabled = True
                 notice("Camera is unavailable. Check that it is connected and permitted.", True)
                 page.update()
             return
@@ -445,25 +482,51 @@ async def main(page: ft.Page) -> None:
             # method on it, otherwise Flet's invoke-method listener times out.
             camera_host.visible = True
             camera_hint.value = "Starting camera preview..."
+            capture_button.visible = True
+            capture_button.disabled = True
+            capture_button.content = "Starting camera…"
             page.update()
             await asyncio.sleep(0.35)
             cameras = await camera.get_available_cameras()
             if not cameras:
                 notice("No camera was found on this device.", True)
+                camera_hint.value = "No camera was found. Choose an image from your device instead."
+                capture_button.content = "Camera unavailable"
                 page.update()
                 return
+            selected_camera = next(
+                (
+                    available
+                    for available in cameras
+                    if available.lens_direction == fc.CameraLensDirection.BACK
+                ),
+                None,
+            )
+            rear_camera_available = selected_camera is not None
+            if selected_camera is None:
+                selected_camera = cameras[0]
             await camera.initialize(
-                cameras[0],
+                selected_camera,
                 fc.ResolutionPreset.MEDIUM,
                 enable_audio=False,
             )
-            camera_hint.value = "Preview active. Position the text inside the frame, then capture."
-            notice("Camera ready. Capture a photo when the preview appears.")
+            if rear_camera_available:
+                camera_hint.value = "Rear camera ready. Position the page in the frame, then capture."
+                notice("Rear camera ready. Capture a photo when the preview appears.")
+            else:
+                camera_hint.value = "Rear camera unavailable; using the available camera. Position the page in the frame, then capture."
+                notice("Rear camera unavailable. Using the available camera.", True)
+            capture_button.visible = True
+            capture_button.disabled = False
+            capture_button.content = "Capture photo"
             page.update()
             await asyncio.sleep(0.2)
             camera.update()
         except Exception as exc:
             camera_hint.value = "Camera could not start. Check browser camera permission."
+            capture_button.visible = True
+            capture_button.disabled = True
+            capture_button.content = "Camera unavailable"
             notice("Camera is unavailable. Check browser camera permission.", True)
         page.update()
 
@@ -474,8 +537,7 @@ async def main(page: ft.Page) -> None:
                 page.update()
                 return
             set_image(latest_frame, "camera-capture.png")
-            camera_hint.value = "Photo captured. You can capture another image or use the uploaded photo."
-            await process_image()
+            camera_hint.value = "Photo captured. Tap Extract text below to read the page."
             page.update()
             return
         if not camera_host.visible:
@@ -485,8 +547,7 @@ async def main(page: ft.Page) -> None:
         try:
             captured = await camera.take_picture()
             set_image(captured, "camera-capture.png")
-            camera_hint.value = "Photo captured. You can capture another image or use the uploaded photo."
-            await process_image()
+            camera_hint.value = "Photo captured. Tap Extract text below to read the page."
         except Exception as exc:
             notice("Could not capture the photo.", True)
         page.update()
@@ -496,6 +557,10 @@ async def main(page: ft.Page) -> None:
             notice("Insert or capture an image first.", True)
             page.update()
             return
+        if extract_button is not None:
+            extract_button.disabled = True
+            extract_button.content = "Extracting text…"
+            page.update()
         try:
             import cv2
             import numpy as np
@@ -522,13 +587,20 @@ async def main(page: ft.Page) -> None:
             if not input_text.value.strip():
                 output_text.value = ""
                 refresh_breakdown("")
+                image_name.value = "No readable text found. Try a clearer, well-lit photo."
                 notice("No readable text was found in the image.", True)
             else:
                 output_text.value = to_baybayin(input_text.value, mode.value or "virama")
                 refresh_breakdown(input_text.value)
+                image_name.value = "Text extracted. Review it in the Filipino text box below."
                 notice("Text extracted and translated automatically.")
-        except Exception as exc:
+        except Exception:
+            image_name.value = "Could not read this image. Try a clearer, well-lit photo."
             notice("OCR could not process the image.", True)
+        finally:
+            if extract_button is not None:
+                extract_button.disabled = False
+                extract_button.content = "Extract text"
         page.update()
 
     async def extract_image_text(_: Any = None) -> None:
@@ -617,8 +689,13 @@ async def main(page: ft.Page) -> None:
         page.show_dialog(dialog)
 
     def notice(message: str, error: bool = False) -> None:
-        status.value = message
-        status.color = MAROON if error else GREEN_PRIMARY
+        status.value = ""
+        page.show_dialog(ft.SnackBar(
+            content=ft.Text(message, color=WHITE),
+            bgcolor=MAROON if error else GREEN_DARK,
+            behavior=ft.SnackBarBehavior.FLOATING,
+            show_close_icon=True,
+        ))
 
     async def translate(_: Any = None) -> None:
         try:
@@ -809,7 +886,8 @@ async def main(page: ft.Page) -> None:
             return ImageFont.load_default()
 
         title_font = load_font((r"C:\Windows\Fonts\seguisb.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"), 24)
-        bay_font = load_font((r"C:\Windows\Fonts\seguihis.ttf", r"C:\Windows\Fonts\seguisym.ttf", "/usr/share/fonts/truetype/noto/NotoSansTagalog-Regular.ttf"), 46)
+        tagalog_font = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "fonts", "NotoSansTagalog-Regular.ttf")
+        bay_font = load_font((tagalog_font, r"C:\Windows\Fonts\seguihis.ttf", r"C:\Windows\Fonts\seguisym.ttf", "/usr/share/fonts/truetype/noto/NotoSansTagalog-Regular.ttf"), 46)
         body_font = load_font((r"C:\Windows\Fonts\segoeui.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"), 24)
 
         draw.text((52, 46), "ISALIN  |  Filipino to Baybayin", fill=(26, 122, 61), font=title_font)
@@ -892,8 +970,22 @@ async def main(page: ft.Page) -> None:
                     if (not fav_only.value or r.get("favorite"))
                     and (not query or query in str(r["source_text"]).lower() or query in str(r["result_text"]).lower())
                 ]
+                if not rows:
+                    cards_host.controls.append(ft.Text(
+                        "No saved translations yet. Translate a phrase, then tap Save translation.",
+                        color=TEXT_MUTED,
+                        size=14,
+                        text_align=ft.TextAlign.CENTER if is_mobile() else ft.TextAlign.START,
+                    ))
+                    page.update()
+                    return
                 if not filtered:
-                    cards_host.controls.append(ft.Text("No matching translations.", color=TEXT_MUTED, size=14))
+                    cards_host.controls.append(ft.Text(
+                        "No matching translations. Try another search or clear the favorites filter.",
+                        color=TEXT_MUTED,
+                        size=14,
+                        text_align=ft.TextAlign.CENTER if is_mobile() else ft.TextAlign.START,
+                    ))
                     page.update()
                     return
                 for row in filtered:
@@ -1212,6 +1304,11 @@ async def main(page: ft.Page) -> None:
                 ft.Text("Baybayin practice quiz", size=20, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
                 score_text,
             ], wrap=True, alignment=ft.MainAxisAlignment.SPACE_BETWEEN, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            ft.Text(
+                "Questions are generated each round. Admin-added questions are shared in the practice pool.",
+                size=12,
+                color=TEXT_MUTED,
+            ),
             ft.Container(
                 padding=16,
                 border_radius=16,
@@ -1496,6 +1593,13 @@ async def main(page: ft.Page) -> None:
         label_style=ft.TextStyle(color=TEXT_MUTED),
         color=TEXT_DARK,
     )
+    confirm_password = ft.TextField(
+        label="Re-enter password", password=True, can_reveal_password=True,
+        border=input_border(GREEN_BORDER, GREEN_PRIMARY),
+        fill_color=WHITE, filled=True,
+        label_style=ft.TextStyle(color=TEXT_MUTED),
+        color=TEXT_DARK,
+    )
     from app.auth import BLOCKED_PASSWORDS
 
     strength_label = ft.Text("Enter a password", size=12, weight=ft.FontWeight.W_600, color=TEXT_MUTED)
@@ -1512,8 +1616,15 @@ async def main(page: ft.Page) -> None:
     chk_sym_row, chk_sym_icon, chk_sym_text = make_check_row("At least 1 symbol")
     chk_common_row, chk_common_icon, chk_common_text = make_check_row("Not a common blocked password")
 
-    def update_password_strength(_: Any = None) -> None:
-        val = password.value or ""
+    def update_password_strength(event: Any = None) -> None:
+        if view != "signup":
+            return
+        # Use the event's value directly; some Flet clients dispatch on_change
+        # before the TextField model has synchronized its .value property.
+        event_control = getattr(event, "control", None)
+        val = getattr(event_control, "value", None)
+        if val is None:
+            val = password.value or ""
         has_len = len(val) >= 12 and len(val.encode("utf-8")) <= 72
         has_case = any(c.islower() for c in val) and any(c.isupper() for c in val)
         has_num = any(c.isdigit() for c in val)
@@ -1527,7 +1638,7 @@ async def main(page: ft.Page) -> None:
             (has_sym, chk_sym_icon, chk_sym_text),
             (not_common, chk_common_icon, chk_common_text),
         ):
-            icon.name = ft.Icons.CHECK_CIRCLE if ok else ft.Icons.RADIO_BUTTON_UNCHECKED
+            icon.icon = ft.Icons.CHECK_CIRCLE if ok else ft.Icons.RADIO_BUTTON_UNCHECKED
             icon.color = GREEN_PRIMARY if ok else TEXT_MUTED
             text.color = TEXT_DARK if ok else TEXT_MUTED
 
@@ -1561,6 +1672,7 @@ async def main(page: ft.Page) -> None:
         page.update()
 
     password.on_change = update_password_strength
+    password.on_blur = update_password_strength
 
     signup_requirements = ft.Column([
         ft.Row([
@@ -1572,13 +1684,19 @@ async def main(page: ft.Page) -> None:
     ], spacing=6)
 
     async def login(_: Any) -> None:
-        nonlocal view, workspace_tab
+        nonlocal view, workspace_tab, quiz_score, quiz_total
+        update_password_strength()
         try:
             await state.sign_in(email.value or "", password.value or "")
             status.value = ""
+            password.value = ""
+            confirm_password.value = ""
+            quiz_score = 0
+            quiz_total = 0
             workspace_tab = "translator"
             view = "workspace"
             render()
+            notice(f"Welcome back, {state.username}.")
         except ValueError:
             notice("Sign-in failed. Check your username and password.", True)
             page.update()
@@ -1588,8 +1706,18 @@ async def main(page: ft.Page) -> None:
             page.update()
 
     async def signup(_: Any) -> None:
+        nonlocal view
+        update_password_strength()
+        if (password.value or "") != (confirm_password.value or ""):
+            notice("The passwords do not match. Please re-enter them.", True)
+            page.update()
+            return
         try:
             await state.sign_up(email.value or "", password.value or "")
+            password.value = ""
+            confirm_password.value = ""
+            view = "login"
+            render()
             notice("Account created. You can now sign in.")
         except ValueError as exc:
             notice(str(exc), True)
@@ -1605,12 +1733,31 @@ async def main(page: ft.Page) -> None:
         page.update()
 
     async def logout(_: Any) -> None:
-        nonlocal view, workspace_tab
+        nonlocal view, workspace_tab, quiz_score, quiz_total, image_bytes
         await state.sign_out()
+        email.value = ""
+        password.value = ""
+        confirm_password.value = ""
+        input_text.value = ""
+        output_text.value = ""
+        direction.value = "fil_to_bay"
+        mode.value = "virama"
+        quiz_score = 0
+        quiz_total = 0
+        image_bytes = None
+        image_preview.src = b""
+        image_preview.visible = False
+        image_name.value = "Step 1: choose an image or take a photo."
+        camera_host.visible = False
+        stop_desktop_camera()
+        if hasattr(page, "_preview_area"):
+            page._preview_area.visible = False
+        refresh_breakdown("")
         status.value = ""
         workspace_tab = "translator"
         view = "landing"
         render()
+        notice("Signed out.")
 
     async def admin_panel(_: Any = None) -> None:
         nonlocal workspace_tab
@@ -1629,15 +1776,15 @@ async def main(page: ft.Page) -> None:
             can_reveal_password=True,
             width=None if mobile else 260,
         )
-        new_username = ft.TextField(label="New username", width=160 if mobile else 180)
+        new_username = ft.TextField(label="New username", width=None if mobile else 180)
         new_user_password = ft.TextField(
             label="Temporary password",
             password=True,
             can_reveal_password=True,
-            width=180 if mobile else 220,
+            width=None if mobile else 220,
         )
         new_user_role = ft.Dropdown(
-            label="New account role", value="user", width=160 if mobile else 180,
+            label="New account role", value="user", width=None if mobile else 180,
             options=[ft.dropdown.Option(r) for r in ("user", "contributor", "editor", "admin")],
         )
 
@@ -1728,9 +1875,9 @@ async def main(page: ft.Page) -> None:
         guide_rows = []
         guide_cards = []
         for row in guides:
-            latin_edit = ft.TextField(label="Latin" if mobile else None, value=str(row["latin"]), width=110 if mobile else 120)
-            bay_edit = ft.TextField(label="Baybayin" if mobile else None, value=str(row["baybayin"]), width=110 if mobile else 120)
-            description_edit = ft.TextField(label="Description" if mobile else None, value=str(row["description"]), width=220 if mobile else 200)
+            latin_edit = ft.TextField(label="Latin" if mobile else None, value=str(row["latin"]), width=None if mobile else 120)
+            bay_edit = ft.TextField(label="Baybayin" if mobile else None, value=str(row["baybayin"]), width=None if mobile else 120)
+            description_edit = ft.TextField(label="Description" if mobile else None, value=str(row["description"]), width=None if mobile else 200)
             guide_actions = ft.Row([
                 ft.TextButton("Save", on_click=lambda _, rid=row["id"], a=latin_edit, b=bay_edit, d=description_edit: page.run_task(save_guide, rid, a, b, d)),
                 ft.TextButton("Delete", on_click=lambda _, rid=row["id"]: page.run_task(delete_guide, rid)),
@@ -1742,10 +1889,18 @@ async def main(page: ft.Page) -> None:
                     bgcolor=GREEN_SURFACE,
                     border=ft.Border.all(1, GREEN_BORDER),
                     content=ft.Column([
-                        ft.Row([latin_edit, bay_edit], wrap=True, spacing=8, run_spacing=8),
+                        ft.Text(f"Guide entry #{row['id']}", size=12, color=TEXT_MUTED),
+                        latin_edit,
+                        bay_edit,
                         description_edit,
-                        guide_actions,
-                    ], spacing=8),
+                        ft.Row([
+                            ft.Button("Save changes", icon=ft.Icons.SAVE_OUTLINED,
+                                      on_click=lambda _, rid=row["id"], a=latin_edit, b=bay_edit, d=description_edit: page.run_task(save_guide, rid, a, b, d),
+                                      bgcolor=GREEN_PRIMARY, color=WHITE),
+                            ft.OutlinedButton("Delete", icon=ft.Icons.DELETE_OUTLINE,
+                                              on_click=lambda _, rid=row["id"]: page.run_task(delete_guide, rid)),
+                        ], wrap=True, spacing=8, run_spacing=8),
+                    ], spacing=10, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
                 ))
             else:
                 guide_rows.append(ft.DataRow(cells=[
@@ -1759,13 +1914,13 @@ async def main(page: ft.Page) -> None:
         profile_cards = []
         for row in profiles:
             role = row["role"] or "user"
-            reset_field = ft.TextField(label="New password", password=True, can_reveal_password=True, width=160 if mobile else 150)
+            reset_field = ft.TextField(label="New password", password=True, can_reveal_password=True, width=None if mobile else 150)
             role_dropdown = ft.Dropdown(
                 label="Role" if mobile else None,
                 value=role,
                 options=[ft.dropdown.Option(r) for r in ("user", "contributor", "editor", "admin")],
                 on_select=lambda e, uid=row["id"]: page.run_task(change_account_role, uid, e.control.value),
-                width=150,
+                width=None if mobile else 150,
             )
             toggle_btn = ft.TextButton(
                 "Deactivate" if row["active"] else "Reactivate",
@@ -1797,9 +1952,24 @@ async def main(page: ft.Page) -> None:
                                 ),
                             ),
                         ], vertical_alignment=ft.CrossAxisAlignment.CENTER),
-                        ft.Row([role_dropdown, toggle_btn], wrap=True, spacing=8, run_spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-                        ft.Row([reset_field, reset_btn], wrap=True, spacing=8, run_spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-                    ], spacing=10),
+                        role_dropdown,
+                        ft.Row([
+                            ft.OutlinedButton(
+                                "Deactivate" if row["active"] else "Reactivate",
+                                icon=ft.Icons.BLOCK if row["active"] else ft.Icons.CHECK_CIRCLE_OUTLINE,
+                                on_click=lambda _, uid=row["id"], active=row["active"]: page.run_task(toggle_account, uid, active),
+                            ),
+                        ], wrap=True),
+                        ft.Divider(height=1, color=GREEN_BORDER),
+                        reset_field,
+                        ft.Button(
+                            "Reset password",
+                            icon=ft.Icons.LOCK_RESET,
+                            on_click=lambda _, uid=row["id"], field=reset_field: page.run_task(reset_account_password, uid, field.value or ""),
+                            bgcolor=GREEN_PRIMARY,
+                            color=WHITE,
+                        ),
+                    ], spacing=10, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
                 ))
             else:
                 profile_rows.append(ft.DataRow(cells=[
@@ -1819,8 +1989,16 @@ async def main(page: ft.Page) -> None:
         description = ft.TextField(label="Description", border=input_border(GREEN_BORDER), color=TEXT_DARK, width=220 if mobile else None)
 
         async def add(_: Any) -> None:
-            await state.add_guide(latin.value or "", bay.value or "", description.value or "")
-            await admin_panel(None)
+            try:
+                await state.add_guide(latin.value or "", bay.value or "", description.value or "")
+                notice("Guide entry added.")
+                await admin_panel(None)
+            except (ValueError, PermissionDenied) as exc:
+                notice(str(exc), True)
+                page.update()
+            except Exception:
+                notice("Guide entry could not be added. Check the field values.", True)
+                page.update()
 
         guides_section = (
             ft.Column(guide_cards, spacing=10)
@@ -1878,37 +2056,84 @@ async def main(page: ft.Page) -> None:
         ], wrap=True, spacing=10, run_spacing=10)
 
         content.controls.clear()
-        content.controls.append(ft.Text("Admin panel", size=20, weight=ft.FontWeight.BOLD, color=TEXT_DARK))
-        content.controls.extend([
-            ft.Text("Analytics summary", color=TEXT_MID, weight=ft.FontWeight.W_600),
-            stat_cards,
-            ft.Text("Character guide CRUD", color=TEXT_MID, weight=ft.FontWeight.W_600),
-            ft.Row(
-                [latin, bay, description, ft.Button("Add", on_click=add, bgcolor=GREEN_PRIMARY, color=WHITE)],
-                wrap=True,
-                spacing=10,
-                run_spacing=10,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER,
-            ),
-            guides_section,
-            ft.Text("User role management", color=TEXT_MID, weight=ft.FontWeight.W_600),
-            ft.Text(
-                "Enter your current admin password first before creating users, changing roles, deactivating, or resetting passwords (12+ chars).",
-                size=12,
-                color=TEXT_MUTED,
-            ),
-            ft.Row([admin_password], wrap=True),
-            ft.Text("Create a user account", color=TEXT_MID),
-            ft.Row(
-                [new_username, new_user_password, new_user_role,
-                 ft.Button("Create user", on_click=add_account, bgcolor=GREEN_PRIMARY, color=WHITE)],
-                wrap=True,
-                spacing=10,
-                run_spacing=10,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER,
-            ),
-            profiles_section,
-        ])
+        content.controls.append(ft.Text("Admin panel", size=22 if mobile else 20, weight=ft.FontWeight.BOLD, color=TEXT_DARK))
+        if mobile:
+            def mobile_admin_section(title: str, description: str, child: ft.Control) -> ft.Container:
+                return ft.Container(
+                    padding=14,
+                    border_radius=16,
+                    bgcolor=WHITE,
+                    border=ft.Border.all(1, GREEN_BORDER),
+                    content=ft.Column([
+                        ft.Text(title, size=16, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+                        ft.Text(description, size=12, color=TEXT_MUTED),
+                        child,
+                    ], spacing=10, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
+                )
+
+            guide_form = ft.Column([
+                latin,
+                bay,
+                description,
+                ft.Button("Add guide entry", icon=ft.Icons.ADD,
+                          on_click=add, bgcolor=GREEN_PRIMARY, color=WHITE),
+            ], spacing=10, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+            create_user_form = ft.Column([
+                new_username,
+                new_user_password,
+                new_user_role,
+                ft.Button("Create user", icon=ft.Icons.PERSON_ADD_ALT_1,
+                          on_click=add_account, bgcolor=GREEN_PRIMARY, color=WHITE),
+            ], spacing=10, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+            user_management = ft.Column([
+                ft.Text("Re-enter your current admin password before changing accounts.", size=12, color=TEXT_MUTED),
+                admin_password,
+                create_user_form,
+                ft.Divider(height=1, color=GREEN_BORDER),
+                ft.Text("Accounts", size=14, weight=ft.FontWeight.W_600, color=TEXT_DARK),
+                profiles_section,
+            ], spacing=12, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+            content.controls.extend([
+                mobile_admin_section("Overview", "A quick summary of activity and accounts.", stat_cards),
+                mobile_admin_section("Character guide", "Add, edit, or remove Baybayin guide entries.", ft.Column([
+                    guide_form,
+                    ft.Divider(height=1, color=GREEN_BORDER),
+                    ft.Text("Guide entries", size=14, weight=ft.FontWeight.W_600, color=TEXT_DARK),
+                    guides_section,
+                ], spacing=12, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)),
+                mobile_admin_section("User management", "Create accounts and manage roles, status, and passwords.", user_management),
+            ])
+        else:
+            content.controls.extend([
+                ft.Text("Analytics summary", color=TEXT_MID, weight=ft.FontWeight.W_600),
+                stat_cards,
+                ft.Text("Character guide CRUD", color=TEXT_MID, weight=ft.FontWeight.W_600),
+                ft.Row(
+                    [latin, bay, description, ft.Button("Add", on_click=add, bgcolor=GREEN_PRIMARY, color=WHITE)],
+                    wrap=True,
+                    spacing=10,
+                    run_spacing=10,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+                guides_section,
+                ft.Text("User role management", color=TEXT_MID, weight=ft.FontWeight.W_600),
+                ft.Text(
+                    "Enter your current admin password first before creating users, changing roles, deactivating, or resetting passwords (12+ chars).",
+                    size=12,
+                    color=TEXT_MUTED,
+                ),
+                ft.Row([admin_password], wrap=True),
+                ft.Text("Create a user account", color=TEXT_MID),
+                ft.Row(
+                    [new_username, new_user_password, new_user_role,
+                     ft.Button("Create user", on_click=add_account, bgcolor=GREEN_PRIMARY, color=WHITE)],
+                    wrap=True,
+                    spacing=10,
+                    run_spacing=10,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+                profiles_section,
+            ])
         if content_panel:
             content_panel.visible = True
         page.update()
@@ -1924,7 +2149,17 @@ async def main(page: ft.Page) -> None:
 
     async def enter_auth(_: Any) -> None:
         nonlocal view
-        view = "auth"
+        password.value = ""
+        confirm_password.value = ""
+        view = "login"
+        render()
+
+    async def enter_signup(_: Any) -> None:
+        nonlocal view
+        password.value = ""
+        confirm_password.value = ""
+        view = "signup"
+        update_password_strength()
         render()
 
     async def back_to_landing(_: Any) -> None:
@@ -1933,14 +2168,26 @@ async def main(page: ft.Page) -> None:
         render()
 
     # ─── Shared UI helpers ────────────────────────────────────────────────────
-    def logo_row(size: int = 48, text_size: int = 16) -> ft.Row:
-        """Logo image + ISALIN wordmark."""
-        return ft.Row([
-            ft.Image(src="logo.jpg", width=size, height=size, border_radius=12),
-            ft.Text("ISALIN", size=text_size, weight=ft.FontWeight.BOLD, color=GREEN_PRIMARY),
-        ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+    def logo_row(size: int = 48, text_size: int = 16) -> ft.Container:
+        """Clickable logo and wordmark that return to the landing page."""
+        return ft.Container(
+            on_click=back_to_landing,
+            tooltip="Go to homepage",
+            content=ft.Row([
+                ft.Image(src="logo.jpg", width=size, height=size, border_radius=12),
+                ft.Text("ISALIN", size=text_size, weight=ft.FontWeight.BOLD, color=GREEN_PRIMARY),
+            ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+        )
 
-    def pill_button(label: str, on_click, *, primary: bool = True, icon: str | None = None) -> ft.Button:
+    def pill_button(
+        label: str,
+        on_click,
+        *,
+        primary: bool = True,
+        icon: str | None = None,
+        width: float | None = None,
+        height: float | None = None,
+    ) -> ft.Button:
         """Rounded pill button in the brand palette."""
         return ft.Button(
             label,
@@ -1948,14 +2195,35 @@ async def main(page: ft.Page) -> None:
             icon=icon,
             bgcolor=GOLD if primary else WHITE,
             color=GREEN_DARK if primary else TEXT_DARK,
+            width=width,
+            height=height,
             style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=24)),
         )
 
     # ─── RENDER (Mobile-First) ────────────────────────────────────────────────
     def render() -> None:
-        nonlocal content_panel, last_is_mobile
+        nonlocal content_panel, last_is_mobile, extract_button, capture_button
         mobile = is_mobile()
         last_is_mobile = mobile
+        if mobile:
+            scan_preview_width = max(220, min(320, (page.width or 400) - 80))
+            image_preview.width = scan_preview_width
+            camera_host.width = scan_preview_width
+            desktop_preview.width = scan_preview_width - 20
+            camera_hint.width = scan_preview_width - 20
+            image_name.width = max(220, (page.width or 400) - 60)
+            image_name.text_align = ft.TextAlign.CENTER
+            if camera is not None:
+                camera.width = scan_preview_width - 20
+        else:
+            image_preview.width = 320
+            camera_host.width = 320
+            desktop_preview.width = 300
+            camera_hint.width = None
+            image_name.width = None
+            image_name.text_align = ft.TextAlign.START
+            if camera is not None:
+                camera.width = 280
         content.controls.clear()
         page.controls.clear()
         page.navigation_bar = None
@@ -1968,27 +2236,43 @@ async def main(page: ft.Page) -> None:
         # LANDING
         # ══════════════════════════════════════════════════════════════════════
         if view == "landing":
-            hero_logo_size = 110 if mobile else 160
-            hero_circle_size = 140 if mobile else 200
+            hero_logo_size = 88 if mobile else 160
+            hero_circle_size = 112 if mobile else 200
+            landing_nav = [
+                logo_row(36 if mobile else 42, 16 if mobile else 18),
+                ft.Container(expand=True),
+            ]
+            if mobile:
+                landing_nav.append(pill_button("Sign in", enter_auth, primary=False, icon=ft.Icons.LOGIN))
+            else:
+                landing_nav.extend([
+                    pill_button("Try as Guest", enter_guest, primary=False),
+                    pill_button("Sign in", enter_auth),
+                ])
+            hero_actions = (
+                ft.Column([
+                    pill_button("Continue as guest", enter_guest, icon=ft.Icons.ARROW_FORWARD, width=None, height=48),
+                    pill_button("Create account", enter_signup, primary=False, width=None, height=48),
+                ], spacing=10, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+                if mobile else ft.Row([
+                    pill_button("Get started free", enter_guest),
+                    pill_button("Sign in", enter_auth, primary=False),
+                ], wrap=True, spacing=10, alignment=ft.MainAxisAlignment.CENTER)
+            )
             page.add(
                 ft.Container(
                     expand=True,
-                    padding=ft.Padding.symmetric(horizontal=pad_x, vertical=pad_y),
+                    padding=ft.Padding.symmetric(horizontal=12 if mobile else pad_x, vertical=12 if mobile else pad_y),
                     bgcolor=GREEN_SURFACE,
                     content=ft.Column([
                         # ── top nav ──
-                        ft.Row([
-                            logo_row(36 if mobile else 42, 16 if mobile else 18),
-                            ft.Container(expand=True),
-                            pill_button("Guest" if mobile else "Try as Guest", enter_guest, primary=False),
-                            pill_button("Sign in", enter_auth),
-                        ], vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=8),
+                        ft.Row(landing_nav, vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=8),
 
                         # ── hero banner ──
                         ft.Container(
                             margin=ft.Margin.only(top=8 if mobile else 16),
-                            padding=ft.Padding.symmetric(horizontal=20 if mobile else 36, vertical=24 if mobile else 36),
-                            border_radius=24 if mobile else 28,
+                            padding=ft.Padding.symmetric(horizontal=18 if mobile else 36, vertical=20 if mobile else 36),
+                            border_radius=20 if mobile else 28,
                             bgcolor=GREEN_PRIMARY,
                             content=ft.ResponsiveRow([
                                 ft.Column([
@@ -1998,16 +2282,14 @@ async def main(page: ft.Page) -> None:
                                         bgcolor=GREEN_MID,
                                         content=ft.Text("FILIPINO → BAYBAYIN", size=10 if mobile else 11, color=GOLD, weight=ft.FontWeight.BOLD),
                                     ),
-                                    ft.Text("Words, reimagined.", size=28 if mobile else 42, weight=ft.FontWeight.BOLD, color=WHITE),
+                                    ft.Text("Words, reimagined.", size=27 if mobile else 42, weight=ft.FontWeight.BOLD, color=WHITE, text_align=ft.TextAlign.CENTER),
                                     ft.Text(
                                         "Turn Filipino words into beautiful Baybayin characters in seconds.",
-                                        size=15 if mobile else 17, color=GREEN_LIGHT,
+                                        size=14 if mobile else 17, color=GREEN_LIGHT,
+                                        text_align=ft.TextAlign.CENTER,
                                     ),
-                                    ft.Row([
-                                        pill_button("Get started free", enter_guest),
-                                        pill_button("Sign in", enter_auth, primary=False),
-                                    ], wrap=True, spacing=10),
-                                ], spacing=14, col={"xs": 12, "md": 8}),
+                                    hero_actions,
+                                ], spacing=12 if mobile else 14, col={"xs": 12, "md": 8}, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
                                 ft.Container(
                                     col={"xs": 12, "md": 4},
                                     alignment=ft.Alignment.CENTER,
@@ -2026,11 +2308,11 @@ async def main(page: ft.Page) -> None:
                         ft.Container(
                             margin=ft.Margin.only(top=4 if mobile else 8),
                             content=ft.Column([
-                                ft.Text("Everything you need", size=20 if mobile else 22, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+                                ft.Text("Everything you need", size=20 if mobile else 22, weight=ft.FontWeight.BOLD, color=TEXT_DARK, text_align=ft.TextAlign.CENTER),
                                 ft.ResponsiveRow([
                                     ft.Container(
                                         col={"xs": 12, "md": 4},
-                                        padding=20, border_radius=20,
+                                        padding=16 if mobile else 20, border_radius=18 if mobile else 20,
                                         bgcolor=WHITE, border=ft.Border.all(1, GREEN_BORDER),
                                         content=ft.Column([
                                             ft.Container(
@@ -2039,13 +2321,13 @@ async def main(page: ft.Page) -> None:
                                                 alignment=ft.Alignment.CENTER,
                                                 content=ft.Text("✦", size=20, color=GREEN_PRIMARY),
                                             ),
-                                            ft.Text("Translate", size=17, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
-                                            ft.Text("Convert Filipino words and sentences into readable Unicode Baybayin.", color=TEXT_MUTED, size=13),
-                                        ], spacing=8),
+                                            ft.Text("Translate", size=17, weight=ft.FontWeight.BOLD, color=TEXT_DARK, text_align=ft.TextAlign.CENTER),
+                                            ft.Text("Convert Filipino words and sentences into readable Unicode Baybayin.", color=TEXT_MUTED, size=13, text_align=ft.TextAlign.CENTER),
+                                        ], spacing=8, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
                                     ),
                                     ft.Container(
                                         col={"xs": 12, "md": 4},
-                                        padding=20, border_radius=20,
+                                        padding=16 if mobile else 20, border_radius=18 if mobile else 20,
                                         bgcolor=WHITE, border=ft.Border.all(1, GREEN_BORDER),
                                         content=ft.Column([
                                             ft.Container(
@@ -2054,13 +2336,13 @@ async def main(page: ft.Page) -> None:
                                                 alignment=ft.Alignment.CENTER,
                                                 content=ft.Text("⎙", size=20, color=GOLD_HOVER),
                                             ),
-                                            ft.Text("Scan & save", size=17, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
-                                            ft.Text("Use OCR to scan an image, then save translations to your private history.", color=TEXT_MUTED, size=13),
-                                        ], spacing=8),
+                                            ft.Text("Scan & save", size=17, weight=ft.FontWeight.BOLD, color=TEXT_DARK, text_align=ft.TextAlign.CENTER),
+                                            ft.Text("Use OCR to scan an image, then save translations to your private history.", color=TEXT_MUTED, size=13, text_align=ft.TextAlign.CENTER),
+                                        ], spacing=8, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
                                     ),
                                     ft.Container(
                                         col={"xs": 12, "md": 4},
-                                        padding=20, border_radius=20,
+                                        padding=16 if mobile else 20, border_radius=18 if mobile else 20,
                                         bgcolor=WHITE, border=ft.Border.all(1, GREEN_BORDER),
                                         content=ft.Column([
                                             ft.Container(
@@ -2069,9 +2351,9 @@ async def main(page: ft.Page) -> None:
                                                 alignment=ft.Alignment.CENTER,
                                                 content=ft.Text("ᜊ", size=20, color=MAROON),
                                             ),
-                                            ft.Text("Learn Baybayin", size=17, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
-                                            ft.Text("Explore the character guide and learn the script at your own pace.", color=TEXT_MUTED, size=13),
-                                        ], spacing=8),
+                                            ft.Text("Learn Baybayin", size=17, weight=ft.FontWeight.BOLD, color=TEXT_DARK, text_align=ft.TextAlign.CENTER),
+                                            ft.Text("Explore the character guide and learn the script at your own pace.", color=TEXT_MUTED, size=13, text_align=ft.TextAlign.CENTER),
+                                        ], spacing=8, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
                                     ),
                                 ], spacing=14, run_spacing=14),
                             ], spacing=12),
@@ -2093,7 +2375,24 @@ async def main(page: ft.Page) -> None:
         # ══════════════════════════════════════════════════════════════════════
         # AUTH
         # ══════════════════════════════════════════════════════════════════════
-        if view == "auth":
+        if view in {"login", "signup"}:
+            is_signup = view == "signup"
+            auth_primary = pill_button(
+                "Create account" if is_signup else "Sign in",
+                signup if is_signup else login,
+                width=max(180, (page.width or 400) - 100) if mobile else None,
+                height=48 if mobile else None,
+            )
+            auth_switch = ft.TextButton(
+                "Already have an account? Sign in" if is_signup else "New here? Create an account",
+                on_click=enter_auth if is_signup else enter_signup,
+            )
+            auth_actions = ft.Column([
+                auth_primary,
+                auth_switch,
+                ft.OutlinedButton("Continue as guest", icon=ft.Icons.ARROW_FORWARD, on_click=enter_guest, width=max(180, (page.width or 400) - 100) if mobile else None, height=48 if mobile else None),
+                ft.TextButton("Back to home", on_click=back_to_landing),
+            ], spacing=8, horizontal_alignment=ft.CrossAxisAlignment.CENTER)
             page.add(
                 ft.Container(
                     expand=True,
@@ -2102,53 +2401,49 @@ async def main(page: ft.Page) -> None:
                     alignment=ft.Alignment.CENTER,
                     content=ft.Column([
                         ft.Container(
-                            width=800,
+                            width=max(240, (page.width or 400) - 28) if mobile else 800,
                             content=ft.ResponsiveRow([
                                 # brand panel
                                 ft.Container(
                                     col={"xs": 12, "md": 5},
-                                    padding=24 if mobile else 32,
+                                    padding=18 if mobile else 32,
                                     border_radius=24,
                                     bgcolor=GREEN_PRIMARY,
                                     content=ft.Column([
-                                        ft.Row([
+                                        ft.Container(
+                                            on_click=back_to_landing,
+                                            tooltip="Go to homepage",
+                                            content=ft.Row([
                                             ft.Image(src="logo.jpg", width=56 if mobile else 72, height=56 if mobile else 72, border_radius=14),
                                             ft.Column([
                                                 ft.Text("ISALIN", size=13, weight=ft.FontWeight.BOLD, color=GOLD),
                                                 ft.Text("ᜊᜌ᜔ᜊᜌᜒᜈ᜔", size=22, color=GOLD),
                                             ], spacing=2),
-                                        ], spacing=14, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-                                        ft.Text("Your words deserve a beautiful script.", size=22 if mobile else 26, weight=ft.FontWeight.BOLD, color=WHITE),
-                                        ft.Text("Sign in to keep your translations close, or create a free account to begin.", color=GREEN_LIGHT, size=13),
-                                    ], spacing=12),
+                                            ], spacing=14, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                                        ),
+                                        ft.Text("Your words deserve a beautiful script.", size=22 if mobile else 26, weight=ft.FontWeight.BOLD, color=WHITE, text_align=ft.TextAlign.CENTER if mobile else ft.TextAlign.START),
+                                        ft.Text("Create an account to save translations." if is_signup else "Sign in to keep your translations close.", color=GREEN_LIGHT, size=13, text_align=ft.TextAlign.CENTER if mobile else ft.TextAlign.START),
+                                    ], spacing=12, horizontal_alignment=ft.CrossAxisAlignment.CENTER if mobile else ft.CrossAxisAlignment.START),
                                 ),
                                 # form panel
                                 ft.Container(
                                     col={"xs": 12, "md": 7},
-                                    padding=24 if mobile else 32,
+                                    padding=20 if mobile else 32,
                                     border_radius=24,
                                     bgcolor=WHITE,
                                     border=ft.Border.all(1, GREEN_BORDER),
                                     content=ft.Column([
-                                        ft.Text("Welcome back", size=24 if mobile else 28, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
-                                        ft.Text("Sign in or create an account", color=TEXT_MUTED, size=13),
+                                        ft.Text("Create your account" if is_signup else "Welcome back", size=24 if mobile else 28, weight=ft.FontWeight.BOLD, color=TEXT_DARK, text_align=ft.TextAlign.CENTER),
+                                        ft.Text("Sign up to save your translations" if is_signup else "Sign in to your account", color=TEXT_MUTED, size=13, text_align=ft.TextAlign.CENTER),
                                         email,
                                         password,
-                                        signup_requirements,
-                                        ft.Row([
-                                            pill_button("Sign in", login),
-                                            pill_button("Create account", signup, primary=False),
-                                        ], wrap=True, spacing=10),
-                                        ft.Row([
-                                            pill_button("Continue as guest →", enter_guest, primary=False),
-                                            pill_button("← Home", back_to_landing, primary=False),
-                                        ], wrap=True, spacing=10),
-                                        status,
-                                    ], spacing=14),
+                                        *([confirm_password, signup_requirements] if is_signup else []),
+                                        auth_actions,
+                                    ], spacing=14, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
                                 ),
                             ], spacing=16, run_spacing=16, vertical_alignment=ft.CrossAxisAlignment.CENTER),
                         ),
-                    ], scroll=ft.ScrollMode.AUTO, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+                    ], scroll=ft.ScrollMode.AUTO, horizontal_alignment=ft.CrossAxisAlignment.CENTER, alignment=ft.MainAxisAlignment.CENTER),
                 ),
             )
             return
@@ -2163,44 +2458,98 @@ async def main(page: ft.Page) -> None:
             padding=ft.Padding.symmetric(horizontal=12, vertical=6),
             border_radius=20,
             bgcolor=GREEN_LIGHT,
-            content=ft.Text(state.role.upper(), size=10 if mobile else 11, color=GREEN_PRIMARY, weight=ft.FontWeight.BOLD),
+            content=ft.Text(state.username or "GUEST", size=10 if mobile else 11, color=GREEN_PRIMARY, weight=ft.FontWeight.BOLD),
         )
 
         # ── image / OCR panel (hidden by default, toggled by button) ──
+        choose_image_button = ft.Button(
+            "Choose an image" if mobile else "Insert image",
+            icon=ft.Icons.PHOTO_LIBRARY_OUTLINED,
+            bgcolor=GREEN_LIGHT,
+            color=GREEN_PRIMARY,
+            action=ft.PickFiles(
+                file_picker,
+                file_type=ft.FilePickerFileType.IMAGE,
+                allow_multiple=False,
+                with_data=True,
+            ),
+            height=48 if mobile else None,
+        )
+        open_camera_button = ft.OutlinedButton(
+            "Use rear camera" if mobile else "Open camera",
+            icon=ft.Icons.CAMERA_ALT_OUTLINED,
+            on_click=open_camera,
+            height=48 if mobile else None,
+        )
+        capture_button = ft.OutlinedButton(
+            "Capture photo",
+            icon=ft.Icons.CAMERA,
+            on_click=capture_image,
+            visible=cam_running or (camera is not None and camera_host.visible),
+            disabled=not cam_running and not (camera is not None and camera_host.visible),
+            height=48 if mobile else None,
+        )
+        camera_host.height = 300 if mobile else 280
+        camera_host.content = ft.Column(
+            [camera if camera is not None else desktop_preview, camera_hint],
+            expand=True,
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+            spacing=8,
+        )
         preview_area = ft.Container(
             visible=False,
-            content=ft.Row([image_preview, camera_host], wrap=True, spacing=12),
+            alignment=ft.Alignment.CENTER,
+            content=ft.Column([
+                ft.Row(
+                    [image_preview, camera_host],
+                    wrap=True,
+                    spacing=12,
+                    alignment=ft.MainAxisAlignment.CENTER,
+                    run_alignment=ft.MainAxisAlignment.CENTER,
+                ),
+                capture_button,
+            ], spacing=8, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
         )
         page._preview_area = preview_area
+        extract_button = ft.Button(
+            "Extract text",
+            icon=ft.Icons.TEXT_FIELDS,
+            on_click=extract_image_text,
+            bgcolor=GREEN_PRIMARY,
+            color=WHITE,
+            disabled=image_bytes is None,
+            height=48 if mobile else None,
+        )
+        scan_actions = (
+            ft.Column([
+                choose_image_button,
+                open_camera_button,
+                extract_button,
+            ], spacing=8, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+            if mobile else ft.Row([
+                choose_image_button,
+                open_camera_button,
+                extract_button,
+            ], wrap=True, spacing=8)
+        )
         image_panel = ft.Container(
             visible=False,
             padding=16 if mobile else 20, border_radius=20,
             bgcolor=WHITE, border=ft.Border.all(1, GREEN_BORDER),
             content=ft.Column([
                 ft.Column([
-                    ft.Text("Scan a page", size=16 if mobile else 17, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
-                    ft.Text("Upload or capture an image and extract the text automatically.", color=TEXT_MUTED, size=13),
-                ], spacing=4),
-                ft.Row([
-                    ft.Button(
-                        "Insert image",
-                        bgcolor=GREEN_LIGHT, color=GREEN_PRIMARY,
-                        action=ft.PickFiles(
-                            file_picker,
-                            file_type=ft.FilePickerFileType.IMAGE,
-                            allow_multiple=False,
-                            with_data=True,
-                        ),
+                    ft.Text("Scan text from a page" if mobile else "Scan a page", size=18 if mobile else 17, weight=ft.FontWeight.BOLD, color=TEXT_DARK, text_align=ft.TextAlign.CENTER if mobile else ft.TextAlign.START),
+                    ft.Text(
+                        "1. Choose a photo or take one with your rear camera.  2. Tap Extract text.",
+                        color=TEXT_MUTED,
+                        size=13,
+                        text_align=ft.TextAlign.CENTER if mobile else ft.TextAlign.START,
                     ),
-                    ft.Button("Open camera", on_click=open_camera,
-                              bgcolor=GREEN_LIGHT, color=GREEN_PRIMARY),
-                    ft.Button("Capture photo", on_click=capture_image,
-                              bgcolor=GREEN_LIGHT, color=GREEN_PRIMARY),
-                    pill_button("Extract text", extract_image_text),
-                ], wrap=True, spacing=8),
+                ], spacing=4, horizontal_alignment=ft.CrossAxisAlignment.CENTER if mobile else ft.CrossAxisAlignment.START),
+                scan_actions,
                 ft.Container(padding=ft.Padding.only(top=4), content=image_name),
                 preview_area,
-            ], spacing=10),
+            ], spacing=10, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
         )
 
         def toggle_scan_panel(_: Any) -> None:
@@ -2208,6 +2557,8 @@ async def main(page: ft.Page) -> None:
             if not image_panel.visible:
                 stop_desktop_camera()
                 camera_host.visible = False
+                capture_button.visible = False
+                capture_button.disabled = True
             page.update()
 
         # ── input / output cards (stack on mobile, side-by-side on desktop) ──
@@ -2402,8 +2753,14 @@ async def main(page: ft.Page) -> None:
         else:
             # Desktop sidebar
             sidebar_controls = [
-                ft.Image(src="logo.jpg", width=52, height=52, border_radius=12),
-                ft.Text("ISALIN", size=13, weight=ft.FontWeight.BOLD, color=GOLD),
+                ft.Container(
+                    on_click=back_to_landing,
+                    tooltip="Go to homepage",
+                    content=ft.Column([
+                        ft.Image(src="logo.jpg", width=52, height=52, border_radius=12),
+                        ft.Text("ISALIN", size=13, weight=ft.FontWeight.BOLD, color=GOLD),
+                    ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=4),
+                ),
                 ft.Divider(height=1, color="#2A8F4F"),
                 ft.Text("WORKSPACE", size=10, color=GREEN_LIGHT, weight=ft.FontWeight.W_600),
                 pill_button("Translator", show_translator, primary=workspace_tab == "translator"),
@@ -2419,7 +2776,7 @@ async def main(page: ft.Page) -> None:
                 sidebar_controls.append(pill_button("Admin panel", admin_panel, primary=workspace_tab == "admin"))
             sidebar_controls.extend([
                 ft.Container(expand=True),
-                ft.Text(f"Signed in as {state.role}" if state.is_registered else "Guest mode",
+                ft.Text(f"Signed in as {state.username}" if state.is_registered else "Guest mode",
                         color=GREEN_LIGHT, size=12),
                 pill_button(
                     "Sign out" if state.is_registered else "Sign in / Create account",
@@ -2444,8 +2801,15 @@ async def main(page: ft.Page) -> None:
         if last_is_mobile is not None and is_mobile() != last_is_mobile:
             render()
 
+    def handle_close(_: Any) -> None:
+        stop_desktop_camera()
+        try:
+            db.close()
+        except Exception:
+            pass
+
     page.on_resize = handle_resize
-    page.on_close = lambda _: stop_desktop_camera()
+    page.on_close = handle_close
 
     try:
         await state.refresh_profile()
