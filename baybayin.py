@@ -191,10 +191,28 @@ WORD_OF_THE_DAY = (
 )
 
 
-def get_word_of_the_day(day_index: int | None = None) -> dict[str, str]:
+def get_word_of_the_day(
+    day_index: int | None = None,
+    custom_words: list[dict[str, object]] | None = None,
+) -> dict[str, str]:
     """Return today's featured Filipino word, its Baybayin form, and meaning."""
-    idx = (date.today().toordinal() if day_index is None else day_index) % len(WORD_OF_THE_DAY)
-    word, meaning = WORD_OF_THE_DAY[idx]
+    pool: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for item in custom_words or []:
+        word_val = str(item.get("word") or "").strip()
+        meaning_val = str(item.get("meaning") or "").strip()
+        key = word_val.casefold()
+        if word_val and key not in seen:
+            seen.add(key)
+            pool.append((word_val, meaning_val))
+    for word_val, meaning_val in WORD_OF_THE_DAY:
+        key = word_val.casefold()
+        if key not in seen:
+            seen.add(key)
+            pool.append((word_val, meaning_val))
+
+    idx = (date.today().toordinal() if day_index is None else day_index) % len(pool)
+    word, meaning = pool[idx]
     return {
         "word": word,
         "baybayin": to_baybayin(word, "virama"),

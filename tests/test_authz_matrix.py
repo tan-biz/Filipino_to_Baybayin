@@ -352,3 +352,50 @@ def test_editor_content_management_and_admin_analytics(envdb):
     summary = services.analytics_summary(db, admin_token)
     assert summary["users"] == 4 and summary["active_users"] == 4
 
+
+def test_dictionary_lookup_and_tts_url():
+    import httpx
+    from app.api_client import build_tts_url, lookup_word
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "wiktionary.org" in str(request.url):
+            return httpx.Response(
+                200,
+                json={
+                    "tl": [
+                        {
+                            "partOfSpeech": "Noun",
+                            "definitions": [
+                                {"definition": "<b>thank you</b>", "examples": ["<i>Salamat</i> po."]}
+                            ],
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        result = lookup_word("salamat!", client=client)
+        assert result["word"] == "salamat"
+        assert result["language"] == "Tagalog"
+        assert result["entries"][0]["definitions"] == ["thank you"]
+        assert result["entries"][0]["examples"] == ["Salamat po."]
+
+    tts_url = build_tts_url("magandang umaga")
+    assert "tl=tl" in tts_url and "magandang+umaga" in tts_url
+
+
+def test_word_of_the_day_rotates_daily():
+    from baybayin import get_word_of_the_day
+
+    day1 = get_word_of_the_day(day_index=0)
+    day2 = get_word_of_the_day(day_index=1)
+    assert day1["word"] != day2["word"]
+
+    custom = [{"word": "gunita", "meaning": "Memory"}]
+    custom_day1 = get_word_of_the_day(day_index=0, custom_words=custom)
+    custom_day2 = get_word_of_the_day(day_index=1, custom_words=custom)
+    assert custom_day1["word"] == "gunita"
+    assert custom_day2["word"] != custom_day1["word"]
+
+

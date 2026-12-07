@@ -2,10 +2,77 @@
 
 from __future__ import annotations
 
-from app.auth import hash_password, user_from_token, verify_password
+import logging
+import os
+import sqlite3
+import threading
+
+from app.auth import BLOCKED_PASSWORDS, hash_password, login, logout, register_user, user_from_token, verify_password
 from app.audit import log_event, verify_chain
 from app.crypto import decrypt_field, encrypt_field
-from app.rbac import PermissionDenied, ensure_not_last_admin, has_permission
+from app.db import get_connection, init_db
+from app.rbac import PermissionDenied, ensure_not_last_admin, has_permission, require, seed_rbac
+
+_DB_INIT_LOCK = threading.Lock()
+_INITIALIZED_DBS: set[str] = set()
+
+
+def open_database() -> tuple[sqlite3.Connection, str]:
+    """Open a SQLite connection and initialize schema, RBAC, and admin once per DB path."""
+    db = get_connection()
+    database_row = db.execute("PRAGMA database_list").fetchone()
+    db_path = os.path.abspath(database_row["file"])
+    with _DB_INIT_LOCK:
+        if db_path not in _INITIALIZED_DBS:
+            init_db(db)
+            seed_rbac(db)
+            try:
+                from data.seed_demo import ensure_admin
+
+                ensure_admin(db)
+            except RuntimeError as exc:
+                logging.warning("Configured admin account was not seeded: %s", exc)
+            _INITIALIZED_DBS.add(db_path)
+    return db, db_path
+
+
+def get_session_profile(db, token: str | None) -> dict | None:
+    """Resolve an active session token into user id, username, and assigned role."""
+    if not token:
+        return None
+    uid = user_from_token(token, db)
+    if not uid:
+        return None
+    row = db.execute(
+        "SELECT u.username, r.name FROM users u "
+        "LEFT JOIN user_roles ur ON ur.user_id = u.id "
+        "LEFT JOIN roles r ON r.id = ur.role_id "
+        "WHERE u.id = ?",
+        (uid,),
+    ).fetchone()
+    return {
+        "user_id": uid,
+        "username": row["username"] if row else None,
+        "role": row["name"] if row and row["name"] else "guest",
+    }
+
+
+def login_account(db, username: str, password: str) -> tuple[int | None, str]:
+    """Authenticate an account through the auth module."""
+    return login(db, username, password)
+
+
+def register_account(db, username: str, password: str) -> int:
+    """Register a standard user account, normalizing duplicate-username errors."""
+    try:
+        return register_user(db, username, password)
+    except sqlite3.IntegrityError as exc:
+        raise ValueError("That username is unavailable. Choose a different username.") from exc
+
+
+def logout_account(db, token: str) -> None:
+    """Revoke an active session token."""
+    logout(token, db)
 
 
 def _actor(db, token: str | None, permission: str) -> int:
@@ -56,9 +123,9 @@ def _reauthenticate(db, actor_id: int, password: str) -> None:
         raise PermissionDenied("Current password was not accepted")
 
 
-def create_translation(db, token, source_text, result_text, final_consonant="virama") -> int:
+@require("translation:create")
+def create_translation(db, actor_id, source_text, result_text, final_consonant="virama") -> int:
     """Create an owned translation after permission and input checks."""
-    actor_id = _actor(db, token, "translation:create")
     source = _text(source_text, "Source text", 10000)
     result = _text(result_text, "Result text", 20000)
     if final_consonant not in ("virama", "drop"):
@@ -72,9 +139,9 @@ def create_translation(db, token, source_text, result_text, final_consonant="vir
     return cursor.lastrowid
 
 
-def list_translations(db, token) -> list[dict]:
+@require("translation:read")
+def list_translations(db, actor_id) -> list[dict]:
     """Read the authenticated user's own translation history."""
-    actor_id = _actor(db, token, "translation:read")
     rows = db.execute(
         "SELECT * FROM translations WHERE owner_id = ? ORDER BY favorite DESC, created_at DESC",
         (actor_id,),
@@ -83,9 +150,9 @@ def list_translations(db, token) -> list[dict]:
     return [dict(row) for row in rows]
 
 
-def update_translation(db, token, translation_id, source_text, result_text, final_consonant) -> None:
+@require("translation:update")
+def update_translation(db, actor_id, translation_id, source_text, result_text, final_consonant) -> None:
     """Update an owned translation, rejecting IDOR and malformed values."""
-    actor_id = _actor(db, token, "translation:update")
     item_id = _positive_id(translation_id, "Translation ID")
     row = db.execute("SELECT owner_id FROM translations WHERE id = ?", (item_id,)).fetchone()
     if not row or row["owner_id"] != actor_id:
@@ -102,9 +169,9 @@ def update_translation(db, token, translation_id, source_text, result_text, fina
     _record(db, actor_id, "translation.update", item_id)
 
 
-def delete_translation(db, token, translation_id) -> None:
+@require("translation:delete")
+def delete_translation(db, actor_id, translation_id) -> None:
     """Delete an owned translation and append its audit event atomically."""
-    actor_id = _actor(db, token, "translation:delete")
     item_id = _positive_id(translation_id, "Translation ID")
     row = db.execute("SELECT owner_id FROM translations WHERE id = ?", (item_id,)).fetchone()
     if not row or row["owner_id"] != actor_id:
@@ -114,9 +181,9 @@ def delete_translation(db, token, translation_id) -> None:
     _record(db, actor_id, "translation.delete", item_id)
 
 
-def toggle_favorite(db, token, translation_id) -> bool:
+@require("translation:update")
+def toggle_favorite(db, actor_id, translation_id) -> bool:
     """Toggle the favorite flag on an owned translation."""
-    actor_id = _actor(db, token, "translation:update")
     item_id = _positive_id(translation_id, "Translation ID")
     row = db.execute("SELECT owner_id, favorite FROM translations WHERE id = ?", (item_id,)).fetchone()
     if not row or row["owner_id"] != actor_id:
@@ -128,9 +195,9 @@ def toggle_favorite(db, token, translation_id) -> bool:
     return bool(next_state)
 
 
-def record_quiz_score(db, token, score: int, total: int) -> int:
+@require("glossary:read")
+def record_quiz_score(db, actor_id, score: int, total: int) -> int:
     """Persist a completed practice quiz score for a signed-in user."""
-    actor_id = _actor(db, token, "glossary:read")
     if isinstance(score, bool) or isinstance(total, bool) or not isinstance(score, int) or not isinstance(total, int):
         raise ValueError("Quiz score must be integers")
     if total <= 0 or score < 0 or score > total:
@@ -143,9 +210,9 @@ def record_quiz_score(db, token, score: int, total: int) -> int:
     return cursor.lastrowid
 
 
-def list_quiz_scores(db, token) -> list[dict]:
+@require("glossary:read")
+def list_quiz_scores(db, actor_id) -> list[dict]:
     """Return the signed-in user's recent practice quiz scores."""
-    actor_id = _actor(db, token, "glossary:read")
     rows = db.execute(
         "SELECT id, score, total, created_at FROM quiz_scores WHERE user_id = ? ORDER BY id DESC LIMIT 10",
         (actor_id,),
@@ -159,9 +226,9 @@ def list_word_of_day(db) -> list[dict]:
     return [dict(row) for row in rows]
 
 
-def add_word_of_day(db, token, word: str, meaning: str) -> int:
+@require("glossary:create")
+def add_word_of_day(db, actor_id, word: str, meaning: str) -> int:
     """Create a custom Word of the Day entry for editors and admins."""
-    actor_id = _actor(db, token, "glossary:create")
     clean_word = _text(word, "Word", 80)
     clean_meaning = _text(meaning, "Meaning", 200)
     cursor = db.execute(
@@ -172,9 +239,9 @@ def add_word_of_day(db, token, word: str, meaning: str) -> int:
     return cursor.lastrowid
 
 
-def delete_word_of_day(db, token, item_id: int) -> None:
+@require("glossary:delete")
+def delete_word_of_day(db, actor_id, item_id: int) -> None:
     """Delete a custom Word of the Day entry."""
-    actor_id = _actor(db, token, "glossary:delete")
     target_id = _positive_id(item_id, "Word ID")
     cursor = db.execute("DELETE FROM word_of_day WHERE id = ?", (target_id,))
     if cursor.rowcount != 1:
@@ -188,11 +255,11 @@ def list_quiz_questions(db) -> list[dict]:
     return [dict(row) for row in rows]
 
 
+@require("glossary:create")
 def add_quiz_question(
-    db, token, prompt: str, answer: str, wrong1: str, wrong2: str, wrong3: str, explanation: str = ""
+    db, actor_id, prompt: str, answer: str, wrong1: str, wrong2: str, wrong3: str, explanation: str = ""
 ) -> int:
     """Create a custom 4-choice quiz question for editors and admins."""
-    actor_id = _actor(db, token, "glossary:create")
     clean_prompt = _text(prompt, "Prompt", 200)
     clean_answer = _text(answer, "Correct answer", 80)
     clean_w1 = _text(wrong1, "Option 2", 80)
@@ -208,9 +275,9 @@ def add_quiz_question(
     return cursor.lastrowid
 
 
-def delete_quiz_question(db, token, item_id: int) -> None:
+@require("glossary:delete")
+def delete_quiz_question(db, actor_id, item_id: int) -> None:
     """Delete a custom quiz question."""
-    actor_id = _actor(db, token, "glossary:delete")
     target_id = _positive_id(item_id, "Question ID")
     cursor = db.execute("DELETE FROM quiz_questions WHERE id = ?", (target_id,))
     if cursor.rowcount != 1:
@@ -218,9 +285,9 @@ def delete_quiz_question(db, token, item_id: int) -> None:
     _record(db, actor_id, "quiz.delete", target_id)
 
 
-def analytics_summary(db, token) -> dict[str, int]:
+@require("user:read")
+def analytics_summary(db, actor_id) -> dict[str, int]:
     """Return aggregate usage counts for the administrator dashboard."""
-    actor_id = _actor(db, token, "user:read")
     summary = {
         "users": db.execute("SELECT COUNT(*) FROM users").fetchone()[0],
         "active_users": db.execute("SELECT COUNT(*) FROM users WHERE active = 1").fetchone()[0],
@@ -456,17 +523,17 @@ def reset_password(db, token, user_id, actor_password, new_password) -> None:
     _record(db, actor_id, "user.password_reset", target_id)
 
 
-def audit_rows(db, token) -> list[dict]:
+@require("audit:read")
+def audit_rows(db, actor_id) -> list[dict]:
     """Read audit records for an authorized auditor or administrator."""
-    actor_id = _actor(db, token, "audit:read")
     rows = [dict(row) for row in db.execute("SELECT * FROM audit_log ORDER BY id DESC")]
     _record(db, actor_id, "audit.read", "collection")
     return rows
 
 
-def verify_audit_chain(db, token) -> tuple[bool, int | None]:
+@require("audit:verify")
+def verify_audit_chain(db, actor_id) -> tuple[bool, int | None]:
     """Verify audit links and checkpoint; do not extend a chain already damaged."""
-    actor_id = _actor(db, token, "audit:verify")
     result = verify_chain(db)
     if result[0]:
         _record(db, actor_id, "audit.verify", "chain")

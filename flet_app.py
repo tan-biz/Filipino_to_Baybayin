@@ -1,9 +1,8 @@
 """Flet UI backed exclusively by the local SQLite app service layer."""
 import asyncio
+from datetime import date, datetime, timedelta
 import logging
 import os
-import sqlite3
-import threading
 from typing import Any
 import flet as ft
 try:
@@ -11,10 +10,9 @@ try:
 except ImportError:
     fc = None
 from dotenv import load_dotenv
-from app.auth import login, register_user, logout, user_from_token
-from app.db import get_connection, init_db
+from app.api_client import build_tts_url, lookup_word
 from app import services
-from app.rbac import PermissionDenied, seed_rbac
+from app.services import PermissionDenied
 from baybayin import (
     BAYBAYIN_CONSONANT_CHART,
     BAYBAYIN_VOWEL_CHART,
@@ -75,27 +73,25 @@ class AppState:
     def is_registered(self): return self.user is not None
     async def refresh_profile(self):
         """Refresh the signed-in user and current database-assigned role."""
-        if self.token:
-            uid=user_from_token(self.token, self.db)
-            if uid:
-                self.user=uid
-                row=self.db.execute('SELECT u.username, r.name FROM users u LEFT JOIN user_roles ur ON ur.user_id=u.id LEFT JOIN roles r ON r.id=ur.role_id WHERE u.id=?',(uid,)).fetchone()
-                self.username=row['username'] if row else None
-                self.role=(row['name'] if row and row['name'] else 'guest')
-                return
+        profile = services.get_session_profile(self.db, self.token)
+        if profile:
+            self.user = profile["user_id"]
+            self.username = profile["username"]
+            self.role = profile["role"]
+            return
         self.user=None; self.username=None; self.role='guest'; self.token=None
     async def sign_in(self, username, password):
         """Authenticate an account and retain its short-lived token in memory."""
-        uid,token=login(self.db,username,password)
+        uid,token=services.login_account(self.db,username,password)
         if not uid: raise ValueError(token)
         self.user,self.token=uid,token
         await self.refresh_profile()
     async def sign_up(self, username, password):
         """Register a least-privilege translator account through the auth service."""
-        register_user(self.db,username,password)
+        services.register_account(self.db,username,password)
     async def sign_out(self):
         """Revoke the session token and clear the local UI identity."""
-        if self.token: logout(self.token, self.db)
+        if self.token: services.logout_account(self.db, self.token)
         self.user,self.username,self.role,self.token=None,None,'guest',None
     async def save_translation(self, source, result, mode):
         """Save an owned translation through the protected service layer."""
@@ -188,36 +184,13 @@ class AppState:
         """Return aggregate usage analytics for administrators."""
         return services.analytics_summary(self.db, self.token)
 
-_DB_INIT_LOCK = threading.Lock()
-_INITIALIZED_DBS: set[str] = set()
-
-
-def _ensure_db_initialized(db: sqlite3.Connection, db_path: str) -> None:
-    """Run schema, RBAC, and admin seeding once per database path."""
-    with _DB_INIT_LOCK:
-        if db_path in _INITIALIZED_DBS:
-            return
-        init_db(db)
-        seed_rbac(db)
-        try:
-            from data.seed_demo import ensure_admin
-
-            ensure_admin(db)
-        except RuntimeError as exc:
-            logging.warning("Configured admin account was not seeded: %s", exc)
-        _INITIALIZED_DBS.add(db_path)
-
-
 async def main(page: ft.Page) -> None:
     page.title = "ISALIN – Filipino to Baybayin"
     page.theme_mode = ft.ThemeMode.LIGHT
     page.bgcolor = GREEN_SURFACE
     page.padding = 0
-    db = get_connection()
-    database_row = db.execute("PRAGMA database_list").fetchone()
-    db_path = os.path.abspath(database_row["file"])
+    db, db_path = services.open_database()
     print("ISALIN database:", db_path)
-    _ensure_db_initialized(db, db_path)
     state = AppState(db)
     view = "landing"
     workspace_tab = "translator"
@@ -348,7 +321,8 @@ async def main(page: ft.Page) -> None:
     )
     file_picker = ft.FilePicker()
     clipboard = ft.Clipboard()
-    page.services.extend([file_picker, clipboard])
+    url_launcher = ft.UrlLauncher()
+    page.services.extend([file_picker, clipboard, url_launcher])
 
     def set_image(data: bytes, name: str) -> None:
         nonlocal image_bytes
@@ -606,6 +580,68 @@ async def main(page: ft.Page) -> None:
     async def extract_image_text(_: Any = None) -> None:
         await process_image()
 
+    async def play_pronunciation(text: str) -> None:
+        """Open the Text-to-Speech API audio stream for the given Filipino text."""
+        try:
+            tts_url = build_tts_url(text, "tl")
+            await url_launcher.launch_url(tts_url)
+            notice(f"Pronouncing '{text.strip()[:30]}'...")
+        except ValueError as exc:
+            notice(str(exc), True)
+        except Exception:
+            notice("Could not open audio pronunciation.", True)
+        page.update()
+
+    async def show_word_meaning(word: str) -> None:
+        """Look up a word's definition and examples using the Dictionary API."""
+        clean = (word or "").strip()
+        if not clean:
+            return
+        body = ft.Column([
+            ft.Row([ft.ProgressRing(width=18, height=18), ft.Text(f"Looking up '{clean}'...", color=TEXT_MID)], spacing=10),
+        ], tight=True, spacing=8)
+        dialog = ft.AlertDialog(
+            title=ft.Row([
+                ft.Text(clean, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+                ft.Text(to_baybayin(clean, mode.value or "virama"), size=20, color=GREEN_PRIMARY, weight=ft.FontWeight.BOLD),
+            ], spacing=10),
+            content=ft.Container(width=440, content=body),
+            actions=[
+                ft.TextButton("Listen", icon=ft.Icons.VOLUME_UP, on_click=lambda _: page.run_task(play_pronunciation, clean)),
+                ft.TextButton("Close", on_click=lambda _: page.pop_dialog()),
+            ],
+        )
+        page.show_dialog(dialog)
+        try:
+            data = await asyncio.to_thread(lookup_word, clean)
+            body.controls.clear()
+            body.controls.append(
+                ft.Text(f"{data['language']} · Source: {data['source']}", size=12, color=TEXT_MUTED)
+            )
+            for entry in data["entries"]:
+                items = [ft.Text(f"• {d}", size=13, color=TEXT_DARK) for d in entry["definitions"]]
+                for ex in entry["examples"]:
+                    items.append(ft.Text(f"   \"{ex}\"", size=12, italic=True, color=TEXT_MID))
+                body.controls.append(
+                    ft.Container(
+                        padding=10,
+                        border_radius=10,
+                        bgcolor=GREEN_SURFACE,
+                        border=ft.Border.all(1, GREEN_BORDER),
+                        content=ft.Column([
+                            ft.Text(entry["part_of_speech"], size=12, weight=ft.FontWeight.BOLD, color=GREEN_PRIMARY),
+                            *items,
+                        ], spacing=4),
+                    )
+                )
+        except LookupError as exc:
+            body.controls.clear()
+            body.controls.append(ft.Text(str(exc), size=13, color=MAROON))
+        except Exception:
+            body.controls.clear()
+            body.controls.append(ft.Text("Dictionary API unavailable. Check your internet connection.", size=13, color=MAROON))
+        page.update()
+
     def refresh_breakdown(source_text: str) -> None:
         """Populate the syllable-by-syllable Baybayin breakdown for the current input."""
         breakdown_list.controls.clear()
@@ -635,10 +671,17 @@ async def main(page: ft.Page) -> None:
                     border=ft.Border.all(1, GREEN_BORDER),
                     content=ft.Column([
                         ft.Row([
-                            ft.Text(str(item["word"]), size=14, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
-                            ft.Text("→", size=14, color=TEXT_MUTED),
-                            ft.Text(str(item["baybayin"]), size=18, weight=ft.FontWeight.BOLD, color=GREEN_PRIMARY),
-                        ], wrap=True, spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                            ft.Row([
+                                ft.Text(str(item["word"]), size=14, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+                                ft.Text("→", size=14, color=TEXT_MUTED),
+                                ft.Text(str(item["baybayin"]), size=18, weight=ft.FontWeight.BOLD, color=GREEN_PRIMARY),
+                            ], wrap=True, spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER, expand=True),
+                            ft.TextButton(
+                                "Meaning",
+                                icon=ft.Icons.MENU_BOOK_OUTLINED,
+                                on_click=lambda _, w=str(item["word"]): page.run_task(show_word_meaning, w),
+                            ),
+                        ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN, vertical_alignment=ft.CrossAxisAlignment.CENTER),
                         ft.Row(chips, wrap=True, spacing=8, run_spacing=8),
                     ], spacing=8),
                 )
@@ -1090,8 +1133,15 @@ async def main(page: ft.Page) -> None:
                 content=ft.Column([
                     ft.Row([
                         ft.Text(item["glyph"], size=26, color=GREEN_PRIMARY, weight=ft.FontWeight.BOLD),
-                        ft.Text(item["label"], size=15, color=TEXT_DARK, weight=ft.FontWeight.BOLD),
-                    ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                        ft.Text(item["label"], size=15, color=TEXT_DARK, weight=ft.FontWeight.BOLD, expand=True),
+                        ft.IconButton(
+                            icon=ft.Icons.VOLUME_UP,
+                            icon_size=18,
+                            icon_color=GREEN_PRIMARY,
+                            tooltip="Listen",
+                            on_click=lambda _, s=item["label"].split("/")[0].strip().lower(): page.run_task(play_pronunciation, s),
+                        ),
+                    ], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
                     ft.Text(item["pronunciation"], size=12, color=TEXT_MID),
                 ], spacing=4),
             )
@@ -1119,8 +1169,15 @@ async def main(page: ft.Page) -> None:
                         content=ft.Column([
                             ft.Row([
                                 ft.Text(item["label"], size=15, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
-                                ft.Text(item["pronunciation"], size=12, color=TEXT_MUTED),
-                            ], wrap=True, spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                                ft.Text(item["pronunciation"], size=12, color=TEXT_MUTED, expand=True),
+                                ft.IconButton(
+                                    icon=ft.Icons.VOLUME_UP,
+                                    icon_size=18,
+                                    icon_color=GREEN_PRIMARY,
+                                    tooltip="Listen",
+                                    on_click=lambda _, s=item["label"].split("/")[0].strip().lower(): page.run_task(play_pronunciation, s),
+                                ),
+                            ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
                             ft.Row([
                                 ft.Container(
                                     padding=ft.Padding.symmetric(horizontal=10, vertical=6),
@@ -1155,6 +1212,7 @@ async def main(page: ft.Page) -> None:
                             ft.DataColumn(ft.Text("Kudlit below (o/u)", color=TEXT_DARK, weight=ft.FontWeight.BOLD)),
                             ft.DataColumn(ft.Text("Virama (final)", color=TEXT_DARK, weight=ft.FontWeight.BOLD)),
                             ft.DataColumn(ft.Text("Pronunciation", color=TEXT_DARK, weight=ft.FontWeight.BOLD)),
+                            ft.DataColumn(ft.Text("Listen", color=TEXT_DARK, weight=ft.FontWeight.BOLD)),
                         ],
                         rows=[
                             ft.DataRow(cells=[
@@ -1164,6 +1222,13 @@ async def main(page: ft.Page) -> None:
                                 ft.DataCell(ft.Text(item["ou"], size=20, color=GREEN_PRIMARY)),
                                 ft.DataCell(ft.Text(item["final"], size=20, color=GREEN_PRIMARY)),
                                 ft.DataCell(ft.Text(item["pronunciation"], size=12, color=TEXT_MID)),
+                                ft.DataCell(ft.IconButton(
+                                    icon=ft.Icons.VOLUME_UP,
+                                    icon_size=18,
+                                    icon_color=GREEN_PRIMARY,
+                                    tooltip="Listen",
+                                    on_click=lambda _, s=item["label"].split("/")[0].strip().lower(): page.run_task(play_pronunciation, s),
+                                )),
                             ])
                             for item in filtered_consonants
                         ],
@@ -1600,7 +1665,7 @@ async def main(page: ft.Page) -> None:
         label_style=ft.TextStyle(color=TEXT_MUTED),
         color=TEXT_DARK,
     )
-    from app.auth import BLOCKED_PASSWORDS
+    BLOCKED_PASSWORDS = services.BLOCKED_PASSWORDS
 
     strength_label = ft.Text("Enter a password", size=12, weight=ft.FontWeight.W_600, color=TEXT_MUTED)
     strength_bar = ft.ProgressBar(value=0, color=GREEN_PRIMARY, bgcolor=GREEN_BORDER, height=6, border_radius=4)
@@ -1721,8 +1786,6 @@ async def main(page: ft.Page) -> None:
             notice("Account created. You can now sign in.")
         except ValueError as exc:
             notice(str(exc), True)
-        except sqlite3.IntegrityError:
-            notice("That username is unavailable. Choose a different username.", True)
         except Exception:
             logging.exception("Account registration failed")
             notice(
@@ -2249,6 +2312,8 @@ async def main(page: ft.Page) -> None:
                     pill_button("Try as Guest", enter_guest, primary=False),
                     pill_button("Sign in", enter_auth),
                 ])
+            hero_align = ft.CrossAxisAlignment.CENTER if mobile else ft.CrossAxisAlignment.START
+            hero_text_align = ft.TextAlign.CENTER if mobile else ft.TextAlign.START
             hero_actions = (
                 ft.Column([
                     pill_button("Continue as guest", enter_guest, icon=ft.Icons.ARROW_FORWARD, width=None, height=48),
@@ -2257,7 +2322,7 @@ async def main(page: ft.Page) -> None:
                 if mobile else ft.Row([
                     pill_button("Get started free", enter_guest),
                     pill_button("Sign in", enter_auth, primary=False),
-                ], wrap=True, spacing=10, alignment=ft.MainAxisAlignment.CENTER)
+                ], wrap=True, spacing=10, alignment=ft.MainAxisAlignment.START)
             )
             page.add(
                 ft.Container(
@@ -2271,7 +2336,7 @@ async def main(page: ft.Page) -> None:
                         # ── hero banner ──
                         ft.Container(
                             margin=ft.Margin.only(top=8 if mobile else 16),
-                            padding=ft.Padding.symmetric(horizontal=18 if mobile else 36, vertical=20 if mobile else 36),
+                            padding=ft.Padding.symmetric(horizontal=18 if mobile else 44, vertical=20 if mobile else 40),
                             border_radius=20 if mobile else 28,
                             bgcolor=GREEN_PRIMARY,
                             content=ft.ResponsiveRow([
@@ -2282,14 +2347,14 @@ async def main(page: ft.Page) -> None:
                                         bgcolor=GREEN_MID,
                                         content=ft.Text("FILIPINO → BAYBAYIN", size=10 if mobile else 11, color=GOLD, weight=ft.FontWeight.BOLD),
                                     ),
-                                    ft.Text("Words, reimagined.", size=27 if mobile else 42, weight=ft.FontWeight.BOLD, color=WHITE, text_align=ft.TextAlign.CENTER),
+                                    ft.Text("Words, reimagined.", size=27 if mobile else 44, weight=ft.FontWeight.BOLD, color=WHITE, text_align=hero_text_align),
                                     ft.Text(
                                         "Turn Filipino words into beautiful Baybayin characters in seconds.",
                                         size=14 if mobile else 17, color=GREEN_LIGHT,
-                                        text_align=ft.TextAlign.CENTER,
+                                        text_align=hero_text_align,
                                     ),
                                     hero_actions,
-                                ], spacing=12 if mobile else 14, col={"xs": 12, "md": 8}, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+                                ], spacing=12 if mobile else 16, col={"xs": 12, "md": 8}, horizontal_alignment=hero_align),
                                 ft.Container(
                                     col={"xs": 12, "md": 4},
                                     alignment=ft.Alignment.CENTER,
@@ -2308,11 +2373,11 @@ async def main(page: ft.Page) -> None:
                         ft.Container(
                             margin=ft.Margin.only(top=4 if mobile else 8),
                             content=ft.Column([
-                                ft.Text("Everything you need", size=20 if mobile else 22, weight=ft.FontWeight.BOLD, color=TEXT_DARK, text_align=ft.TextAlign.CENTER),
+                                ft.Text("Everything you need", size=20 if mobile else 22, weight=ft.FontWeight.BOLD, color=TEXT_DARK, text_align=hero_text_align),
                                 ft.ResponsiveRow([
                                     ft.Container(
                                         col={"xs": 12, "md": 4},
-                                        padding=16 if mobile else 20, border_radius=18 if mobile else 20,
+                                        padding=16 if mobile else 22, border_radius=18 if mobile else 20,
                                         bgcolor=WHITE, border=ft.Border.all(1, GREEN_BORDER),
                                         content=ft.Column([
                                             ft.Container(
@@ -2321,13 +2386,13 @@ async def main(page: ft.Page) -> None:
                                                 alignment=ft.Alignment.CENTER,
                                                 content=ft.Text("✦", size=20, color=GREEN_PRIMARY),
                                             ),
-                                            ft.Text("Translate", size=17, weight=ft.FontWeight.BOLD, color=TEXT_DARK, text_align=ft.TextAlign.CENTER),
-                                            ft.Text("Convert Filipino words and sentences into readable Unicode Baybayin.", color=TEXT_MUTED, size=13, text_align=ft.TextAlign.CENTER),
-                                        ], spacing=8, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+                                            ft.Text("Translate", size=17, weight=ft.FontWeight.BOLD, color=TEXT_DARK, text_align=hero_text_align),
+                                            ft.Text("Convert Filipino words and sentences into readable Unicode Baybayin.", color=TEXT_MUTED, size=13, text_align=hero_text_align),
+                                        ], spacing=8, horizontal_alignment=hero_align),
                                     ),
                                     ft.Container(
                                         col={"xs": 12, "md": 4},
-                                        padding=16 if mobile else 20, border_radius=18 if mobile else 20,
+                                        padding=16 if mobile else 22, border_radius=18 if mobile else 20,
                                         bgcolor=WHITE, border=ft.Border.all(1, GREEN_BORDER),
                                         content=ft.Column([
                                             ft.Container(
@@ -2336,13 +2401,13 @@ async def main(page: ft.Page) -> None:
                                                 alignment=ft.Alignment.CENTER,
                                                 content=ft.Text("⎙", size=20, color=GOLD_HOVER),
                                             ),
-                                            ft.Text("Scan & save", size=17, weight=ft.FontWeight.BOLD, color=TEXT_DARK, text_align=ft.TextAlign.CENTER),
-                                            ft.Text("Use OCR to scan an image, then save translations to your private history.", color=TEXT_MUTED, size=13, text_align=ft.TextAlign.CENTER),
-                                        ], spacing=8, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+                                            ft.Text("Scan & save", size=17, weight=ft.FontWeight.BOLD, color=TEXT_DARK, text_align=hero_text_align),
+                                            ft.Text("Use OCR to scan an image, then save translations to your private history.", color=TEXT_MUTED, size=13, text_align=hero_text_align),
+                                        ], spacing=8, horizontal_alignment=hero_align),
                                     ),
                                     ft.Container(
                                         col={"xs": 12, "md": 4},
-                                        padding=16 if mobile else 20, border_radius=18 if mobile else 20,
+                                        padding=16 if mobile else 22, border_radius=18 if mobile else 20,
                                         bgcolor=WHITE, border=ft.Border.all(1, GREEN_BORDER),
                                         content=ft.Column([
                                             ft.Container(
@@ -2351,12 +2416,12 @@ async def main(page: ft.Page) -> None:
                                                 alignment=ft.Alignment.CENTER,
                                                 content=ft.Text("ᜊ", size=20, color=MAROON),
                                             ),
-                                            ft.Text("Learn Baybayin", size=17, weight=ft.FontWeight.BOLD, color=TEXT_DARK, text_align=ft.TextAlign.CENTER),
-                                            ft.Text("Explore the character guide and learn the script at your own pace.", color=TEXT_MUTED, size=13, text_align=ft.TextAlign.CENTER),
-                                        ], spacing=8, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+                                            ft.Text("Learn Baybayin", size=17, weight=ft.FontWeight.BOLD, color=TEXT_DARK, text_align=hero_text_align),
+                                            ft.Text("Explore the character guide and learn the script at your own pace.", color=TEXT_MUTED, size=13, text_align=hero_text_align),
+                                        ], spacing=8, horizontal_alignment=hero_align),
                                     ),
                                 ], spacing=14, run_spacing=14),
-                            ], spacing=12),
+                            ], spacing=12, horizontal_alignment=hero_align),
                         ),
 
                         # ── footer tagline ──
@@ -2364,7 +2429,7 @@ async def main(page: ft.Page) -> None:
                             padding=ft.Padding.only(top=8, bottom=12),
                             content=ft.Text(
                                 "A simple way to connect today's Filipino with an important writing system.",
-                                color=TEXT_MUTED, text_align=ft.TextAlign.CENTER, size=13,
+                                color=TEXT_MUTED, text_align=hero_text_align, size=13,
                             ),
                         ),
                     ], spacing=16, scroll=ft.ScrollMode.AUTO),
@@ -2463,31 +2528,40 @@ async def main(page: ft.Page) -> None:
 
         # ── image / OCR panel (hidden by default, toggled by button) ──
         choose_image_button = ft.Button(
-            "Choose an image" if mobile else "Insert image",
+            "Choose image" if mobile else "Insert image",
             icon=ft.Icons.PHOTO_LIBRARY_OUTLINED,
             bgcolor=GREEN_LIGHT,
             color=GREEN_PRIMARY,
+            height=44,
+            expand=mobile,
+            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=12)),
             action=ft.PickFiles(
                 file_picker,
                 file_type=ft.FilePickerFileType.IMAGE,
                 allow_multiple=False,
                 with_data=True,
             ),
-            height=48 if mobile else None,
         )
-        open_camera_button = ft.OutlinedButton(
-            "Use rear camera" if mobile else "Open camera",
+        open_camera_button = ft.Button(
+            "Rear camera" if mobile else "Open camera",
             icon=ft.Icons.CAMERA_ALT_OUTLINED,
+            bgcolor=GREEN_LIGHT,
+            color=GREEN_PRIMARY,
             on_click=open_camera,
-            height=48 if mobile else None,
+            height=44,
+            expand=mobile,
+            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=12)),
         )
-        capture_button = ft.OutlinedButton(
+        capture_button = ft.Button(
             "Capture photo",
             icon=ft.Icons.CAMERA,
+            bgcolor=GOLD,
+            color=TEXT_DARK,
             on_click=capture_image,
             visible=cam_running or (camera is not None and camera_host.visible),
             disabled=not cam_running and not (camera is not None and camera_host.visible),
-            height=48 if mobile else None,
+            height=44,
+            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=12)),
         )
         camera_host.height = 300 if mobile else 280
         camera_host.content = ft.Column(
@@ -2518,18 +2592,14 @@ async def main(page: ft.Page) -> None:
             bgcolor=GREEN_PRIMARY,
             color=WHITE,
             disabled=image_bytes is None,
-            height=48 if mobile else None,
+            height=44,
+            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=12)),
         )
         scan_actions = (
-            ft.Column([
-                choose_image_button,
-                open_camera_button,
-                extract_button,
-            ], spacing=8, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+            ft.Row([choose_image_button, open_camera_button], spacing=8)
             if mobile else ft.Row([
                 choose_image_button,
                 open_camera_button,
-                extract_button,
             ], wrap=True, spacing=8)
         )
         image_panel = ft.Container(
@@ -2537,18 +2607,27 @@ async def main(page: ft.Page) -> None:
             padding=16 if mobile else 20, border_radius=20,
             bgcolor=WHITE, border=ft.Border.all(1, GREEN_BORDER),
             content=ft.Column([
-                ft.Column([
-                    ft.Text("Scan text from a page" if mobile else "Scan a page", size=18 if mobile else 17, weight=ft.FontWeight.BOLD, color=TEXT_DARK, text_align=ft.TextAlign.CENTER if mobile else ft.TextAlign.START),
-                    ft.Text(
-                        "1. Choose a photo or take one with your rear camera.  2. Tap Extract text.",
-                        color=TEXT_MUTED,
-                        size=13,
-                        text_align=ft.TextAlign.CENTER if mobile else ft.TextAlign.START,
+                ft.Row([
+                    ft.Column([
+                        ft.Text("Scan text from a page", size=16 if mobile else 17, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+                        ft.Text(
+                            "Upload an image or snap a photo, then tap Extract text below.",
+                            color=TEXT_MUTED,
+                            size=12,
+                        ),
+                    ], spacing=2, expand=True),
+                    ft.IconButton(
+                        icon=ft.Icons.CLOSE,
+                        icon_size=18,
+                        icon_color=TEXT_MUTED,
+                        tooltip="Close scanner",
+                        on_click=lambda _: toggle_scan_panel(None),
                     ),
-                ], spacing=4, horizontal_alignment=ft.CrossAxisAlignment.CENTER if mobile else ft.CrossAxisAlignment.START),
+                ], vertical_alignment=ft.CrossAxisAlignment.START),
                 scan_actions,
-                ft.Container(padding=ft.Padding.only(top=4), content=image_name),
+                image_name,
                 preview_area,
+                extract_button,
             ], spacing=10, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
         )
 
@@ -2587,6 +2666,15 @@ async def main(page: ft.Page) -> None:
                         ),
                     ], spacing=8),
                     ft.Row([
+                        ft.IconButton(
+                            icon=ft.Icons.VOLUME_UP,
+                            tooltip="Listen (Filipino pronunciation)",
+                            icon_color=GREEN_PRIMARY,
+                            on_click=lambda _: page.run_task(
+                                play_pronunciation,
+                                (output_text.value if (direction.value or "fil_to_bay") == "bay_to_fil" else input_text.value) or "",
+                            ),
+                        ),
                         ft.IconButton(icon=ft.Icons.COPY, tooltip="Copy output", icon_color=GREEN_PRIMARY, on_click=copy_output),
                         ft.IconButton(icon=ft.Icons.IMAGE, tooltip="Export PNG card", icon_color=GREEN_PRIMARY, on_click=export_card),
                     ], spacing=2),
@@ -2638,12 +2726,9 @@ async def main(page: ft.Page) -> None:
                 role_badge,
             ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN)
 
+        today = date.today()
         custom_wotd = services.list_word_of_day(db)
-        if custom_wotd:
-            picked = custom_wotd[0]
-            wotd = {"word": picked["word"], "baybayin": to_baybayin(picked["word"], "virama"), "meaning": picked["meaning"]}
-        else:
-            wotd = get_word_of_the_day()
+        wotd = get_word_of_the_day(day_index=today.toordinal(), custom_words=custom_wotd)
 
         async def load_wotd(_: Any) -> None:
             direction.value = "fil_to_bay"
@@ -2651,33 +2736,47 @@ async def main(page: ft.Page) -> None:
             input_text.value = wotd["word"]
             await translate(None)
 
+        wotd_info = ft.Column([
+            ft.Text(f"WORD OF THE DAY · {today.strftime('%b %d, %Y').upper()}", size=10, weight=ft.FontWeight.BOLD, color=GOLD_HOVER),
+            ft.Row([
+                ft.Text(wotd["word"], size=16, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+                ft.Text("→", size=14, color=TEXT_MUTED),
+                ft.Text(wotd["baybayin"], size=20, weight=ft.FontWeight.BOLD, color=GREEN_PRIMARY),
+            ], wrap=True, spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            ft.Text(wotd["meaning"], size=12, color=TEXT_MID),
+        ], spacing=3, expand=not mobile)
+
+        wotd_actions = ft.Row([
+            ft.IconButton(
+                icon=ft.Icons.VOLUME_UP,
+                tooltip="Listen",
+                icon_color=GREEN_PRIMARY,
+                on_click=lambda _: page.run_task(play_pronunciation, wotd["word"]),
+            ),
+            pill_button("Meaning", lambda _: page.run_task(show_word_meaning, wotd["word"]), primary=False, icon=ft.Icons.MENU_BOOK_OUTLINED),
+            pill_button("Try word", load_wotd, primary=False),
+        ], wrap=True, spacing=6, run_spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
         wotd_card = ft.Container(
             padding=14,
             border_radius=16,
             bgcolor=GOLD_LIGHT,
             border=ft.Border.all(1, GOLD),
-            content=ft.Row([
-                ft.Column([
-                    ft.Text("WORD OF THE DAY", size=10, weight=ft.FontWeight.BOLD, color=GOLD_HOVER),
-                    ft.Row([
-                        ft.Text(wotd["word"], size=16, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
-                        ft.Text("→", size=14, color=TEXT_MUTED),
-                        ft.Text(wotd["baybayin"], size=20, weight=ft.FontWeight.BOLD, color=GREEN_PRIMARY),
-                    ], wrap=True, spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-                    ft.Text(wotd["meaning"], size=12, color=TEXT_MID),
-                ], spacing=3, expand=True),
-                pill_button("Try word", load_wotd, primary=False),
-            ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            content=(
+                ft.Column([wotd_info, wotd_actions], spacing=10)
+                if mobile
+                else ft.Row([wotd_info, wotd_actions], alignment=ft.MainAxisAlignment.SPACE_BETWEEN, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+            ),
         )
 
         translator_body = ft.Column([
             welcome_banner,
             wotd_card,
             ft.Row([
-                pill_button("📷  Scan image", toggle_scan_panel, primary=False),
-                ft.OutlinedButton("⌨  Baybayin keyboard", on_click=open_keyboard),
-                ft.OutlinedButton("How Baybayin works", icon=ft.Icons.INFO_OUTLINE, on_click=show_baybayin_info),
-            ], wrap=True, spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                pill_button("Scan image", toggle_scan_panel, primary=False, icon=ft.Icons.DOCUMENT_SCANNER_OUTLINED),
+                pill_button("Baybayin keyboard", open_keyboard, primary=False, icon=ft.Icons.KEYBOARD_ALT_OUTLINED),
+                pill_button("How Baybayin works", show_baybayin_info, primary=False, icon=ft.Icons.INFO_OUTLINE),
+            ], wrap=True, spacing=8, run_spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
             image_panel,
             ft.ResponsiveRow([input_panel, output_panel], spacing=14, run_spacing=14),
             ft.Container(
@@ -2801,7 +2900,30 @@ async def main(page: ft.Page) -> None:
         if last_is_mobile is not None and is_mobile() != last_is_mobile:
             render()
 
+    session_closed = False
+    last_wotd_day = date.today().toordinal()
+
+    async def wotd_daily_watcher() -> None:
+        nonlocal last_wotd_day
+        while not session_closed:
+            now = datetime.now()
+            next_midnight = datetime.combine(now.date() + timedelta(days=1), datetime.min.time())
+            wait_seconds = max(1.0, (next_midnight - now).total_seconds() + 1.0)
+            try:
+                await asyncio.sleep(min(wait_seconds, 3600.0))
+            except asyncio.CancelledError:
+                return
+            if session_closed:
+                return
+            current_day = date.today().toordinal()
+            if current_day != last_wotd_day:
+                last_wotd_day = current_day
+                if view == "app" and tab == "translate":
+                    render()
+
     def handle_close(_: Any) -> None:
+        nonlocal session_closed
+        session_closed = True
         stop_desktop_camera()
         try:
             db.close()
@@ -2816,6 +2938,7 @@ async def main(page: ft.Page) -> None:
     except Exception as exc:
         notice(f"Local database unavailable: {exc}", True)
     render()
+    page.run_task(wotd_daily_watcher)
 
 
 if __name__ == "__main__":
