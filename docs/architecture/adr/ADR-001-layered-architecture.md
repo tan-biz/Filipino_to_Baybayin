@@ -4,17 +4,21 @@
 - **Date:** 2026-12-08
 
 ## Context
-ISALIN must enforce role-based access, audit every protected action, and stay fast and simple to deploy. The team has four members and a fixed deadline. The high-priority qualities are authorization, authentication, and audit integrity (QAS-1 to QAS-3).
+
+ISALIN must enforce role-based access, audit protected actions, and remain straightforward to deploy. The high-priority qualities are authorization, authentication, and audit integrity (QAS-01 to QAS-03). The application uses a Flet interface, a Python service layer, SQLite persistence, a domain transliteration engine, and external dictionary and speech integrations.
 
 ## Decision
-Use a layered architecture. The screens (`flet_app.py`) call `app/services.py`. Every protected operation passes through one gate, `services._actor`, which checks the permission, validates input, and writes the audit event. The service layer uses the security modules (`auth`, `rbac`, `audit`, `crypto`), the data module (`db`), and the domain engine (`baybayin`).
+
+Use a layered architecture with `flet_app.py` as the primary interface and `app/services.py` as the application service layer. Protected service operations use one underlying permission check, `rbac.has_permission`, through two service entry paths: the `@require` decorator and `services._actor()`. The service layer coordinates authorization, validation, audit events, and calls to security, data, and domain modules. For non-protected operations, the UI may call the domain engine and integration module directly as documented in ADR-005.
 
 ## Alternatives considered
-- **MVVM** with views, viewmodels, services, and data. Better for testing screens, but it needs a large refactor of a 2,900-line UI file. Total 94 against 109 in the decision matrix.
-- **Client-server** with a separate API. Strong boundary, but two deployed programs and an extra network hop on every action. Total 84.
+
+- **MVVM** with views, ViewModels, services, and data. It offers better separation of screen state and UI testability, but requires refactoring the existing large Flet interface. It scores 82 in the weighted matrix.
+- **Client-server** with a separate API. It creates a stronger network boundary for multiple clients, but introduces another deployable service and a network hop for API-backed actions. It scores 80.
 
 ## Consequences
-- Good: one place to enforce and audit access, so a new screen cannot forget the check by accident.
-- Good: core operations (transliteration, database) run inside one application process with no extra network hop, so performance is high (QAS-5).
-- Bad: `flet_app.py` is large and mixes screen layout with screen state. This is recorded as technical debt.
-- Verified by `tools/check_layers.py` (0 violations).
+
+- **Good:** application-level authorization and audit behavior are concentrated in the service/security design rather than implemented independently in each screen.
+- **Good:** transliteration and local database operations do not require a new client-to-API network hop.
+- **Trade-off:** the Flet interface remains large and combines layout with presentation state; extracting ViewModels is a possible future improvement.
+- **Verification limit:** `tools/check_layers.py` reports imports only for files listed in its configured map. Its zero-violation result is not proof that every Python file in the repository was checked; see ADR-002 and the layer-check evidence in Part II.

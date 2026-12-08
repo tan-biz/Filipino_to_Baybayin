@@ -15,4 +15,4 @@ Remove the `verify-audit` command from `app/db.py`. Provide it in `app/audit.py`
 ## Consequences
 - `check_layers.py` reports 0 violations (see `docs/evidence/check_layers.txt`).
 - The old command `python -m app.db verify-audit` no longer exists.
-- All 116 tests still pass.
+- The test suite must be run in the target project environment before reporting a final pass count. Do not treat the layer checker output as a test-suite result.
