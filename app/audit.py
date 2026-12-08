@@ -120,3 +120,27 @@ def verify_chain(db) -> tuple[bool, int | None]:
     if anchor != (last_id, last_hash):
         return False, anchor[0] if anchor[0] > last_id else (last_id or anchor[0])
     return True, None
+
+
+def main() -> None:
+    """Run `python -m app.audit verify [database]` to check the audit chain and head."""
+    import argparse
+
+    from app.db import get_connection
+
+    parser = argparse.ArgumentParser(description="ISALIN audit trail check")
+    commands = parser.add_subparsers(dest="command", required=True)
+    verify_parser = commands.add_parser("verify", help="verify audit chain and head")
+    verify_parser.add_argument("database", nargs="?", default=None)
+    args = parser.parse_args()
+    connection = get_connection(args.database)
+    try:
+        ok, bad_id = verify_chain(connection)
+        print("Audit chain intact" if ok else f"Audit chain invalid at entry {bad_id}")
+        raise SystemExit(0 if ok else 1)
+    finally:
+        connection.close()
+
+
+if __name__ == "__main__":
+    main()

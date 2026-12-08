@@ -50,7 +50,7 @@ Run tests and scans:
 python -m pytest -q
 python -m bandit -r app data flet_app.py -f txt
 python -m pip_audit -r requirements.txt
-python -m app.db verify-audit
+python -m app.audit verify
 ```
 
 Create and restore a backup:

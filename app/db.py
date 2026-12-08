@@ -74,7 +74,7 @@ def restore_db(backup_path, target_path):
 
 
 def main() -> None:
-    """Run the documented database backup, restore, or audit-check command."""
+    """Run the documented database backup or restore command."""
     parser = argparse.ArgumentParser(description="ISALIN SQLite maintenance")
     commands = parser.add_subparsers(dest="command", required=True)
     backup_parser = commands.add_parser("backup", help="create a database backup")
@@ -82,24 +82,11 @@ def main() -> None:
     restore_parser = commands.add_parser("restore", help="restore a backup to a target")
     restore_parser.add_argument("backup")
     restore_parser.add_argument("target")
-    verify_parser = commands.add_parser("verify-audit", help="verify audit chain and head")
-    verify_parser.add_argument("database", nargs="?", default=None)
     args = parser.parse_args()
     if args.command == "backup":
         backup_db(get_database_path(), args.destination)
         return
-    if args.command == "restore":
-        restore_db(args.backup, args.target)
-        return
-    from app.audit import verify_chain
-
-    connection = get_connection(args.database)
-    try:
-        ok, bad_id = verify_chain(connection)
-        print("Audit chain intact" if ok else f"Audit chain invalid at entry {bad_id}")
-        raise SystemExit(0 if ok else 1)
-    finally:
-        connection.close()
+    restore_db(args.backup, args.target)
 
 
 if __name__ == "__main__":
