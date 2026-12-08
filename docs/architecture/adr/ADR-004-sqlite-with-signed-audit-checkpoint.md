@@ -4,7 +4,7 @@
 - **Date:** 2026-12-08
 
 ## Context
-The app runs locally for one operator and must detect tampering with its audit trail (QAS-3) and be recoverable (QAS-4).
+The app runs as one web service with one database file on a persistent disk. It must detect tampering with its audit trail (QAS-3) and be recoverable (QAS-4).
 
 ## Decision
 - Store data in one SQLite file (foreign keys on, WAL mode, a 30-second busy timeout).
@@ -14,9 +14,9 @@ The app runs locally for one operator and must detect tampering with its audit t
 - Verify with `python -m app.audit verify` (exit code 0 if intact, 1 if not).
 
 ## Alternatives considered
-- **A hosted database** (for example PostgreSQL). Not needed for a local prototype, and it adds hosting and secrets to manage.
+- **A hosted database** (for example PostgreSQL). Not needed for a one-server prototype, and it adds hosting and secrets to manage.
 - **A hash chain without a checkpoint.** It cannot detect deletion of the final entries.
 
 ## Consequences
 - Good: simple to run and to back up, and tampering with rows is detected.
-- Limit: someone who can replace both the database and its checkpoint file is outside this protection. There is no remote collector. This limit is stated in the policy document.
+- Limit: someone who can replace both the database and its checkpoint file is outside this protection. There is no remote collector. This limit is stated in the policy document. A single SQLite file on one disk also means the app runs as one server instance.
