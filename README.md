@@ -1,17 +1,14 @@
-# ISALIN Secure Filipino to Baybayin Access Control System
-
-ISALIN lets administrators manage accounts, content, and analytics; editors review submitted translations and maintain the character guide, Word of the Day, and quiz content; contributors save translations and submit entries for review; and users save and favorite their own translation history and track quiz progress while the service layer blocks IDOR, self-approval, unauthorized role changes, and token tampering.
-
-## Track and Project Context
-
-- **Track:** B1. This IAS project adds authentication, access control, audit, encryption, tests, and security documentation to the existing CCCS 106 Flet learning app.
-- **Submission:** Individual submission with instructor consent, as reported by the student. Attach the actual consent and student identity evidence in the course submission.
-- **Organization:** A fictional school learning group. All included accounts and records are synthetic.
-- **SDGs:** SDG 4 (Quality Education) is relevant because the app supports language learning. SDG 16 (Peace, Justice, and Strong Institutions) is relevant because protected actions are permission-checked and audited.
-
-## Roles
-
-| Role | Allowed work |
+# ISALIN
+ 
+**An Image-Assisted Filipino-to-Baybayin Transliteration System Using Optical Character Recognition and Rule-Based Conversion**
+ 
+*Photograph or type Filipino text, review it, and see it written in Baybayin.*
+ 
+![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)
+![Flet 1.1.3](https://img.shields.io/badge/Flet-1.1.3-informational)
+![Database: SQLite](https://img.shields.io/badge/database-SQLite-lightgrey)
+ 
+| | |
 |---|---|
 | `admin` | Full access: manage accounts and roles, view analytics, read/verify the audit trail, manage guide/Word of the Day/quiz content, approve/delete reviews, and manage own translations |
 | `editor` | Read translations and review requests, approve or reject another user's request, delete requests, and manage guide, Word of the Day, and quiz content |
