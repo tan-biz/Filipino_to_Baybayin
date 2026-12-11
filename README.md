@@ -10,92 +10,71 @@
  
 | | |
 |---|---|
-| **Institution** | Camarines Sur Polytechnic Colleges, College of Computer Studies |
-| **Program** | Bachelor of Science in Computer Science |
-| **Course context** | CS 3110 – Software Engineering 1 (capstone). The security components also serve CS 319 (see [Track and Course Context](#track-and-course-context)). |
-| **Team** | I-Git |
-| **Version** | 1.0.0, release tag `v1.0.0`, per the manuscript. `[TO CONFIRM: the tag and a CHANGELOG are not in the repository files reviewed.]` |
-| **Recorded demonstration** | See [Recorded Demonstration](#recorded-demonstration) |
- 
----
- 
-## Table of Contents
- 
-1. [Project Overview](#project-overview)
-2. [Track and Course Context](#track-and-course-context)
-3. [Key Features](#key-features)
-4. [Technology Stack](#technology-stack)
-5. [System Architecture and Project Structure](#system-architecture-and-project-structure)
-6. [User Roles and Permissions](#user-roles-and-permissions)
-7. [Installation and Setup Guide](#installation-and-setup-guide)
-8. [Running the Application](#running-the-application)
-9. [Running Tests and Verification](#running-tests-and-verification)
-10. [Demo Accounts and Sample Data](#demo-accounts-and-sample-data)
-11. [Project Scope and Limitations](#project-scope-and-limitations)
-12. [Security and Data Privacy](#security-and-data-privacy)
-13. [SDG Alignment and Project Significance](#sdg-alignment-and-project-significance)
-14. [Team Members](#team-members)
-15. [Documentation and References](#documentation-and-references)
-16. [Recorded Demonstration](#recorded-demonstration)
-17. [License](#license)
- 
----
- 
-## Project Overview
- 
-ISALIN is a Python application built with the [Flet](https://flet.dev/) framework. It converts printed or typed Filipino text into Baybayin, the pre-colonial Philippine script. It combines Optical Character Recognition (OCR) with a rule-based transliteration algorithm, and adds learning resources, personal translation records, a review workflow, and role-based administration.
- 
-**The problem.** Many Filipinos see Baybayin in cultural materials but have no easy way to write or read it. Most existing tools only recognize Baybayin glyphs and convert them to Latin text. ISALIN works in the other direction: it starts from Filipino text that learners already understand and shows how it is written in Baybayin.
- 
-**How OCR and transliteration work together.** The image-assisted workflow is:
- 
-1. The user uploads an image or captures one with a supported camera.
-2. The app runs Tesseract OCR (through Pytesseract) on both the original image and a preprocessed copy (grayscale, upscaling of narrow images, denoising, Otsu thresholding). It keeps whichever result has the higher mean word confidence.
-3. The recognized text is placed in the Filipino text box, where the user can **review and correct it**.
-4. The rule-based algorithm converts the text to Baybayin characters (Unicode block U+1700–U+171F).
-5. The Baybayin result is displayed, with a syllable breakdown.
- 
-Users can also type Filipino directly, or enter Baybayin with the built-in on-screen keyboard to convert it back to Latin text. The Baybayin-to-Filipino direction works only in this text-input workflow, not through the camera or OCR.
- 
-**Intended users and beneficiaries.** Students, educators, and individuals interested in Baybayin who want to explore, practice, and learn the script. Editors and administrators curate learning content and manage accounts.
- 
-**One-sentence system description.**
- 
-> Our system lets students, educators, and Baybayin learners convert printed or typed Filipino text into Baybayin, and practice the script, using OCR, a rule-based transliteration engine, and role-based learning and record-management features.
- 
----
- 
-## Track and Course Context
- 
-The repository combines the CS 3110 capstone with the security work for CS 319.
- 
-- **CS 3110 (Software Engineering 1).** The approved scope, requirements, and engineering decisions are in the team's capstone manuscript, *CS3110 Capstone Manuscript* (Version 1.0.0). 
-[add other course]
- 
----
- 
-## Key Features
- 
-Status legend: **Implemented** means verified in the source code. **Partial** means part of the capability is present. **Deferred / out of scope** means it is not provided.
- 
-### 1. Image-Assisted Transliteration
- 
-| Feature | Status | Notes |
-|---|---|---|
-| Image upload | Implemented | Image file picker (`ft.FilePicker`, image files only). |
-| Camera capture | Implemented | Uses `flet-camera` on web and native mobile (rear camera preferred). On Windows desktop the app uses an OpenCV capture stream. Availability depends on device, browser, and permissions. |
-| Image preprocessing | Implemented | `ocr_test.preprocess`: grayscale, upscale if width is under 1200 px, `fastNlMeansDenoising`, Otsu threshold. |
-| OCR text extraction | Implemented | Pytesseract with the `eng` language only. |
-| OCR confidence handling | Implemented (internal) | Mean word confidence is compared for the original and preprocessed images, and the higher-scoring text is used. Confidence values are **not shown** to the user. |
-| Review and correction | Implemented | Extracted text is placed in an editable Filipino text box before or after conversion. |
- 
-### 2. Text-Based Transliteration
- 
-| Feature | Status | Notes |
-|---|---|---|
-| Filipino → Baybayin | Implemented | `baybayin.to_baybayin`. |
-| Baybayin → Filipino | Implemented | `baybayin.from_baybayin`, selected with the direction dropdown in the text interface only. |
-| Integrated Baybayin keyboard | Implemented | On-screen keyboard that inserts characters into the input field. |
-| Live transliteration | Implemented | "Live translate" switch (on by default). |
-| Syllable breakdown | Implemented | `breakdown_text` output shown in the translator. |
-| Dictionary lookup and pronunciation | Implemented (external services) | Wiktionary and Free Dictionary API lookups, and a Google Translate text-to-speech URL. These need an internet connection. See [Security and Data Privacy](#security-and-data-privacy). |
+| `admin` | Full access: manage accounts and roles, view analytics, read/verify the audit trail, manage guide/Word of the Day/quiz content, approve/delete reviews, and manage own translations |
+| `editor` | Read translations and review requests, approve or reject another user's request, delete requests, and manage guide, Word of the Day, and quiz content |
+| `contributor` | Create, read, update, favorite, and delete own translations; submit translations for review; read the public guide and practice quiz |
+| `user` | Create, read, update, favorite, and delete own translations; read the public guide and save practice quiz scores |
+
+## Run Locally
+
+Requires Python 3.12 or newer and SQLite (included with Python).
+
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+Copy-Item .env.example .env
+```
+
+Replace all sample values in `.env` with fresh secrets before running. Generate a Fernet key with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. Generate `JWT_SECRET` and `AUDIT_KEY` using Python's `secrets` module. Set a unique `ADMIN_USERNAME` and an `ADMIN_PASSWORD` of at least 12 characters and at most 72 UTF-8 bytes.
+
+Initialize the schema and fictional accounts. The script prompts for administrator credentials if they are not set in the environment. It prints generated demo-user passwords only on first creation; store those outside the repository.
+
+```powershell
+python -m data.seed_demo
+python -m app.main
+```
+
+If admin sign-in does not work, run `python -m app.diagnostics` from this same project folder. It prints the selected database path and non-secret status checks for the configured admin account, password match, lock status, and token setup.
+
+For a web deployment, set `DB_PATH`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `JWT_SECRET`, `AUDIT_KEY`, and `FERNET_KEY` in the hosting environment. Use a persistent disk for `DB_PATH`; ephemeral storage recreates the database and account data on every deploy. The web startup creates the configured admin account if it is absent and keeps it active.
+
+Demo usernames are `translator_demo`, `reviewer_demo`, and `auditor_demo`; their generated passwords are printed once by the seed command. The admin username is the value of `ADMIN_USERNAME`.
+
+Run tests and scans:
+
+```powershell
+python -m pytest -q
+python -m bandit -r app data flet_app.py -f txt
+python -m pip_audit -r requirements.txt
+python -m app.audit verify
+```
+
+Create and restore a backup:
+
+```powershell
+python -m app.db backup backups\isalin.db
+python -m app.db restore backups\isalin.db data\isalin-restored.db
+```
+
+## Data and Security Summary
+
+The application stores accounts and role permissions, translations, public glossary records, review requests, audit events, and revoked token IDs in SQLite. Reviewer notes are Fernet-encrypted. Password hashes use bcrypt. Role and ownership checks are performed in `app/services.py`; the Flet interface is not the authorization boundary. A signed audit-head sidecar accompanies the SQLite chain and must be retained with backups.
+
+## Known Limitations and Evidence Status
+
+- The full SQLite database is not encrypted by the application. Protect the database and backups with host file permissions and encrypted storage.
+- This local prototype has no MFA, remote monitoring, or distributed IP-based rate limiting.
+- The login lock is per account. A classroom peer test and the recorded demo remain external course tasks.
+- Bandit scan status is recorded in `docs/test_and_pentest_report.md`; do not rely on the older stub-only report.
+- No real student or personal information belongs in this demo.
+
+## Sources and Acknowledgments
+
+| Source | What informed this project |
+|---|---|
+| [Python sqlite3 documentation](https://docs.python.org/3/library/sqlite3.html) | Bound parameters, SQLite connections, and online backup API |
+| [OWASP Top 10:2021](https://top10.owasp.org/2021/) | Broken access control, cryptographic failures, injection, authentication, and audit risk names used in the mapping |
+| [PyJWT documentation](https://pyjwt.readthedocs.io/en/stable/) | Signed token encoding, fixed algorithm verification, and expiry handling |
+| [Cryptography Fernet documentation](https://cryptography.io/en/stable/fernet/) | Authenticated encryption for private review notes |
+| [National Privacy Commission, Data Privacy Act](https://privacy.gov.ph/data-privacy-act-/) | Educational mapping to RA 10173 principles and security measures |
