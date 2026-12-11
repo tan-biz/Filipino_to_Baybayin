@@ -82,6 +82,7 @@ These scenarios state the quality attributes that guide the architecture. Each s
 | Response measure | Target: 1 source file changed for the permission grant, with 0 changes to `app/services.py` and `flet_app.py` |
 | Tactics | Defer binding by representing permissions as data; increase cohesion by centralizing access policy; use the service layer to separate UI operations from authorization rules |
 | Evidence | `app/rbac.py` shows the centralized mapping and seeding mechanism. `tools/check_layers.py` checks selected import-layer boundaries; it does not test the one-file-change criterion. |
+| Limit | `seed_rbac()` only adds missing grants (`INSERT OR IGNORE`), so revoking a permission from an existing database also needs a data change. |
 | Verification method | For a permission-grant change, inspect the version-control diff and confirm that only `app/rbac.py` changed and that the existing service and UI code still works. |
 
 ## Priorities for the architectural decision matrix

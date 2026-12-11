@@ -1,4 +1,4 @@
-# ADR-003: Enforce deny-by-default RBAC in the service layer, with permissions stored as data
+# ADR-0003: Enforce deny-by-default RBAC in the service layer, with permissions stored as data
 
 - **Status:** Accepted
 - **Date:** 2026-12-08

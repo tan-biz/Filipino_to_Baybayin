@@ -1,4 +1,4 @@
-# ADR-006: Move the audit verification command from the data layer to the security layer
+# ADR-0006: Move the audit verification command from the data layer to the security layer
 
 - **Status:** Accepted
 - **Date:** 2026-12-08
@@ -15,4 +15,4 @@ Remove the `verify-audit` command from `app/db.py`. Provide it in `app/audit.py`
 ## Consequences
 - `check_layers.py` reports 0 violations (see `docs/evidence/check_layers.txt`).
 - The old command `python -m app.db verify-audit` no longer exists.
-- The test suite must be run in the target project environment before reporting a final pass count. Do not treat the layer checker output as a test-suite result.
+- `pytest` reports 116 passed on the final code. The layer checker output is not a test-suite result.

@@ -1,10 +1,10 @@
-# ADR-004: Use SQLite with an HMAC-chained audit log and a signed head checkpoint file
+# ADR-0004: Use SQLite with an HMAC-chained audit log and a signed head checkpoint file
 
 - **Status:** Accepted
 - **Date:** 2026-12-08
 
 ## Context
-The app runs as one web service with one database file on a persistent disk. It must detect tampering with its audit trail (QAS-3) and be recoverable (QAS-4).
+The app runs as one web service with one database file on a persistent disk. It must detect tampering with its audit trail (QAS-03) and be recoverable (QAS-04).
 
 ## Decision
 - Store data in one SQLite file (foreign keys on, WAL mode, a 30-second busy timeout).

@@ -1,4 +1,4 @@
-# ADR-002: Keep the flat file layout and use our own layer names
+# ADR-0002: Keep the flat file layout and use our own layer names
 
 - **Status:** Accepted
 - **Date:** 2026-12-08

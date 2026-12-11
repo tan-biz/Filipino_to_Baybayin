@@ -1,4 +1,4 @@
-# ADR-005: Allow the UI to call the domain engine and the integration module directly
+# ADR-0005: Allow the UI to call the domain engine and the integration module directly
 
 - **Status:** Accepted (trade-off)
 - **Date:** 2026-12-08
@@ -13,5 +13,5 @@ The `ALLOWED` map lets the ui layer import services, domain, and integration. An
 - **Route every call through services.** Stricter, but it adds forwarding functions that do nothing except call another function.
 
 ## Consequences
-- Good: less code, and transliteration stays fast (QAS-5).
+- Good: less code, and transliteration stays fast (QAS-05).
 - Risk: a future developer could put a protected action behind a domain or integration call. Code review must check that protected operations use `services`.
