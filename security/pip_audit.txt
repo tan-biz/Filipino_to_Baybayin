@@ -1,5 +1,3 @@
 Command: .venv\Scripts\python.exe -m pip_audit -r requirements.txt
-Date: 2026-11-30
+Date: 2026-12-12
 Result: No known vulnerabilities found
-
-The sandboxed scan could not upgrade pip in its temporary environment. The requested scan completed after temporary package-index access was allowed.

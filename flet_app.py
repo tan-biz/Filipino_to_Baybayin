@@ -226,7 +226,7 @@ async def main(page: ft.Page) -> None:
             ft.dropdown.Option("virama", "Use virama"),
             ft.dropdown.Option("drop", "Drop final consonant marker"),
         ],
-        width=220,
+        width=245,
         border=input_border(GREEN_BORDER, GREEN_PRIMARY),
         fill_color=WHITE,
         label_style=ft.TextStyle(color=TEXT_MUTED),
@@ -239,12 +239,22 @@ async def main(page: ft.Page) -> None:
             ft.dropdown.Option("fil_to_bay", "Filipino → Baybayin"),
             ft.dropdown.Option("bay_to_fil", "Baybayin → Filipino"),
         ],
-        width=210,
+        width=245,
         border=input_border(GREEN_BORDER, GREEN_PRIMARY),
         fill_color=WHITE,
         label_style=ft.TextStyle(color=TEXT_MUTED),
         color=TEXT_DARK,
     )
+    input_panel_title = ft.Text("Filipino text", size=15, weight=ft.FontWeight.BOLD, color=TEXT_DARK)
+    output_panel_title = ft.Text("Baybayin result", size=15, weight=ft.FontWeight.BOLD, color=TEXT_DARK)
+
+    def sync_direction_labels() -> None:
+        is_reverse = (direction.value or "fil_to_bay") == "bay_to_fil"
+        input_panel_title.value = "Baybayin text" if is_reverse else "Filipino text"
+        output_panel_title.value = "Filipino reading" if is_reverse else "Baybayin result"
+        input_text.label = "Paste Baybayin text here..." if is_reverse else "Type your Filipino text here..."
+        output_text.label = "Filipino reading" if is_reverse else "Baybayin output"
+        mode.visible = not is_reverse
     auto_translate = ft.Switch(label="Live translate", value=True, active_color=GREEN_PRIMARY)
     content = ft.Column(expand=True)
     content_panel: ft.Container | None = None
@@ -564,6 +574,8 @@ async def main(page: ft.Page) -> None:
                 image_name.value = "No readable text found. Try a clearer, well-lit photo."
                 notice("No readable text was found in the image.", True)
             else:
+                direction.value = "fil_to_bay"
+                sync_direction_labels()
                 output_text.value = to_baybayin(input_text.value, mode.value or "virama")
                 refresh_breakdown(input_text.value)
                 image_name.value = "Text extracted. Review it in the Filipino text box below."
@@ -762,12 +774,9 @@ async def main(page: ft.Page) -> None:
             await translate(None)
 
     def handle_direction_change(_: Any) -> None:
-        is_reverse = (direction.value or "fil_to_bay") == "bay_to_fil"
-        input_text.label = "Paste Baybayin text here..." if is_reverse else "Type your Filipino text here..."
-        output_text.label = "Filipino reading" if is_reverse else "Baybayin output"
-        mode.visible = not is_reverse
+        sync_direction_labels()
         page.run_task(translate, None)
-        if is_reverse:
+        if (direction.value or "fil_to_bay") == "bay_to_fil":
             open_keyboard(None)
 
     keyboard_preview = ft.Text(
@@ -977,6 +986,68 @@ async def main(page: ft.Page) -> None:
             notice("Could not save this translation. Check the input and account access.", True)
         page.update()
 
+    def build_about_cards(mobile: bool) -> ft.ResponsiveRow:
+        align = ft.CrossAxisAlignment.CENTER if mobile else ft.CrossAxisAlignment.START
+        t_align = ft.TextAlign.CENTER if mobile else ft.TextAlign.START
+        items = [
+            ("Our Mission", "Make learning Baybayin approachable and interactive for students, educators, and anyone exploring Philippine writing heritage.", ft.Icons.SCHOOL_OUTLINED, GREEN_LIGHT, GREEN_PRIMARY),
+            ("What ISALIN Offers", "Filipino ↔ Baybayin conversion (virama & drop), camera OCR, Wiktionary word meanings, Tagalog TTS audio, and daily Word of the Day.", ft.Icons.AUTO_AWESOME_OUTLINED, GOLD_LIGHT, GOLD_HOVER),
+            ("Account & Security", "Signed-in learners unlock saved history, the Character Guide, and Practice Quiz tracking, backed by role-based access and audit logs.", ft.Icons.VERIFIED_USER_OUTLINED, MAROON_LIGHT, MAROON),
+        ]
+        return ft.ResponsiveRow([
+            ft.Container(
+                col={"xs": 12, "md": 4},
+                padding=16 if mobile else 20,
+                border_radius=18,
+                bgcolor=WHITE,
+                border=ft.Border.all(1, GREEN_BORDER),
+                content=ft.Column([
+                    ft.Container(
+                        width=40, height=40, border_radius=12,
+                        bgcolor=bg, alignment=ft.Alignment.CENTER,
+                        content=ft.Icon(ic, size=20, color=fg),
+                    ),
+                    ft.Text(title, size=16, weight=ft.FontWeight.BOLD, color=TEXT_DARK, text_align=t_align),
+                    ft.Text(desc, size=13, color=TEXT_MUTED, text_align=t_align),
+                ], spacing=8, horizontal_alignment=align),
+            )
+            for title, desc, ic, bg, fg in items
+        ], spacing=12, run_spacing=12)
+
+    async def show_about(_: Any = None) -> None:
+        """Render the About Us page inside the workspace."""
+        nonlocal workspace_tab
+        workspace_tab = "about"
+        status.value = ""
+        render()
+        mobile = is_mobile()
+        content.controls.clear()
+        content.controls.extend([
+            ft.Container(
+                padding=18 if mobile else 24,
+                border_radius=18,
+                bgcolor=GREEN_PRIMARY,
+                content=ft.Column([
+                    ft.Container(
+                        padding=ft.Padding.symmetric(horizontal=10, vertical=4),
+                        border_radius=16,
+                        bgcolor=GREEN_MID,
+                        content=ft.Text("ABOUT ISALIN", size=10, color=GOLD, weight=ft.FontWeight.BOLD),
+                    ),
+                    ft.Text("Preserving Baybayin for modern learners.", size=22 if mobile else 26, weight=ft.FontWeight.BOLD, color=WHITE),
+                    ft.Text(
+                        "ISALIN bridges everyday Filipino with the traditional Baybayin script through instant transliteration, OCR scanning, dictionary lookups, audio pronunciation, and guided practice.",
+                        size=13 if mobile else 14,
+                        color=GREEN_LIGHT,
+                    ),
+                ], spacing=8),
+            ),
+            build_about_cards(mobile),
+        ])
+        if content_panel:
+            content_panel.visible = True
+        page.update()
+
     async def show_translator(_: Any = None) -> None:
         nonlocal workspace_tab
         workspace_tab = "translator"
@@ -1122,6 +1193,19 @@ async def main(page: ft.Page) -> None:
         render()
         mobile = is_mobile()
         content.controls.clear()
+        if not state.is_registered:
+            content.controls.extend([
+                ft.Text("Baybayin Character Guide", size=20, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+                ft.Text("Sign in or create an account to explore the interactive Baybayin character guide.", color=TEXT_MUTED, size=14),
+                ft.Row([
+                    pill_button("Sign in / Create account", enter_auth),
+                    pill_button("Back to Translator", show_translator, primary=False),
+                ], wrap=True, spacing=8),
+            ])
+            if content_panel:
+                content_panel.visible = True
+            page.update()
+            return
 
         vowel_cards = [
             ft.Container(
@@ -1296,6 +1380,19 @@ async def main(page: ft.Page) -> None:
         status.value = ""
         render()
         content.controls.clear()
+        if not state.is_registered:
+            content.controls.extend([
+                ft.Text("Baybayin Practice Quiz", size=20, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+                ft.Text("Sign in or create an account to take the practice quiz and track your scores.", color=TEXT_MUTED, size=14),
+                ft.Row([
+                    pill_button("Sign in / Create account", enter_auth),
+                    pill_button("Back to Translator", show_translator, primary=False),
+                ], wrap=True, spacing=8),
+            ])
+            if content_panel:
+                content_panel.visible = True
+            page.update()
+            return
 
         import random
 
@@ -1559,10 +1656,10 @@ async def main(page: ft.Page) -> None:
         page.update()
 
     async def show_audit(_: Any = None) -> None:
-        """Render the tamper-evident audit trail for administrators."""
+        """Render the tamper-evident audit trail for auditors and administrators."""
         nonlocal workspace_tab
-        if not state.is_admin:
-            notice("Admin access required.", True)
+        if state.role not in {"auditor", "admin"}:
+            notice("Audit access required.", True)
             page.update()
             return
         workspace_tab = "audit"
@@ -1848,7 +1945,7 @@ async def main(page: ft.Page) -> None:
         )
         new_user_role = ft.Dropdown(
             label="New account role", value="user", width=None if mobile else 180,
-            options=[ft.dropdown.Option(r) for r in ("user", "contributor", "editor", "admin")],
+            options=[ft.dropdown.Option(r) for r in ("user", "contributor", "editor", "auditor", "admin")],
         )
 
         async def add_account(_: Any) -> None:
@@ -1981,7 +2078,7 @@ async def main(page: ft.Page) -> None:
             role_dropdown = ft.Dropdown(
                 label="Role" if mobile else None,
                 value=role,
-                options=[ft.dropdown.Option(r) for r in ("user", "contributor", "editor", "admin")],
+                options=[ft.dropdown.Option(r) for r in ("user", "contributor", "editor", "auditor", "admin")],
                 on_select=lambda e, uid=row["id"]: page.run_task(change_account_role, uid, e.control.value),
                 width=None if mobile else 150,
             )
@@ -2096,30 +2193,77 @@ async def main(page: ft.Page) -> None:
         )
 
         stats = await state.analytics()
-        stat_cards = ft.Row([
+        try:
+            audit_items = await state.audit()
+        except Exception:
+            audit_items = []
+        role_counts = {"admin": 0, "editor": 0, "auditor": 0, "contributor": 0, "user": 0}
+        inactive_count = 0
+        for p in profiles:
+            if not p.get("active", 1):
+                inactive_count += 1
+                continue
+            r = p.get("role") or "user"
+            if r in role_counts:
+                role_counts[r] += 1
+
+        stat_cards = ft.ResponsiveRow([
             ft.Container(
+                col={"xs": 6, "sm": 4, "md": 2},
                 padding=12,
                 border_radius=14,
                 bgcolor=GREEN_SURFACE,
                 border=ft.Border.all(1, GREEN_BORDER),
-                width=145,
                 content=ft.Column([
                     ft.Text(label, size=11, color=TEXT_MUTED, weight=ft.FontWeight.W_600),
                     ft.Text(str(value), size=20, color=GREEN_PRIMARY, weight=ft.FontWeight.BOLD),
                 ], spacing=2),
             )
             for label, value in (
-                ("Users", f"{stats['active_users']}/{stats['users']}"),
+                ("Active users", f"{stats['active_users']}/{stats['users']}"),
                 ("Translations", stats["translations"]),
                 ("Favorites", stats["favorites"]),
                 ("Pending reviews", stats["pending_reviews"]),
                 ("Quiz attempts", stats["quiz_attempts"]),
                 ("Guide entries", stats["glossaries"]),
             )
-        ], wrap=True, spacing=10, run_spacing=10)
+        ], spacing=10, run_spacing=10)
+
+        role_pills = ft.Row([
+            ft.Container(
+                padding=ft.Padding.symmetric(horizontal=10, vertical=6),
+                border_radius=10,
+                bgcolor=GREEN_SURFACE,
+                border=ft.Border.all(1, GREEN_BORDER),
+                content=ft.Text(f"{r.capitalize()}: {cnt}", size=12, weight=ft.FontWeight.W_600, color=TEXT_DARK),
+            )
+            for r, cnt in role_counts.items()
+        ] + [
+            ft.Container(
+                padding=ft.Padding.symmetric(horizontal=10, vertical=6),
+                border_radius=10,
+                bgcolor=MAROON_LIGHT if inactive_count else GREEN_LIGHT,
+                content=ft.Text(f"Inactive: {inactive_count}", size=12, weight=ft.FontWeight.W_600, color=MAROON if inactive_count else GREEN_PRIMARY),
+            )
+        ], wrap=True, spacing=8, run_spacing=8)
+
+        recent_rows = [
+            ft.Container(
+                padding=10,
+                border_radius=10,
+                bgcolor=GREEN_SURFACE,
+                border=ft.Border.all(1, GREEN_BORDER),
+                content=ft.Row([
+                    ft.Text(f"#{a['id']} · {a['action']}", size=12, weight=ft.FontWeight.W_600, color=TEXT_DARK, expand=True),
+                    ft.Text(str(a.get("result", "")), size=11, color=GREEN_PRIMARY if a.get("result") == "OK" else MAROON, weight=ft.FontWeight.BOLD),
+                    ft.Text(str(a.get("created_at", ""))[:19], size=11, color=TEXT_MUTED),
+                ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            )
+            for a in audit_items[:5]
+        ] or [ft.Text("No recent audit events recorded yet.", size=12, color=TEXT_MUTED)]
 
         content.controls.clear()
-        content.controls.append(ft.Text("Admin panel", size=22 if mobile else 20, weight=ft.FontWeight.BOLD, color=TEXT_DARK))
+        content.controls.append(ft.Text("Admin Dashboard", size=22 if mobile else 20, weight=ft.FontWeight.BOLD, color=TEXT_DARK))
         if mobile:
             def mobile_admin_section(title: str, description: str, child: ft.Control) -> ft.Container:
                 return ft.Container(
@@ -2157,7 +2301,17 @@ async def main(page: ft.Page) -> None:
                 profiles_section,
             ], spacing=12, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
             content.controls.extend([
-                mobile_admin_section("Overview", "A quick summary of activity and accounts.", stat_cards),
+                mobile_admin_section("Overview", "System summary, role distribution, and recent activity.", ft.Column([
+                    stat_cards,
+                    role_pills,
+                    ft.Row([
+                        pill_button("Reviews", show_reviews, primary=False, icon=ft.Icons.RATE_REVIEW),
+                        pill_button("Audit trail", show_audit, primary=False, icon=ft.Icons.FACT_CHECK),
+                    ], wrap=True, spacing=8, run_spacing=8),
+                    ft.Divider(height=1, color=GREEN_BORDER),
+                    ft.Text("Recent activity", size=13, weight=ft.FontWeight.W_600, color=TEXT_DARK),
+                    ft.Column(recent_rows, spacing=6),
+                ], spacing=10)),
                 mobile_admin_section("Character guide", "Add, edit, or remove Baybayin guide entries.", ft.Column([
                     guide_form,
                     ft.Divider(height=1, color=GREEN_BORDER),
@@ -2168,8 +2322,19 @@ async def main(page: ft.Page) -> None:
             ])
         else:
             content.controls.extend([
-                ft.Text("Analytics summary", color=TEXT_MID, weight=ft.FontWeight.W_600),
+                ft.Text("Overview & analytics", color=TEXT_MID, weight=ft.FontWeight.W_600),
                 stat_cards,
+                role_pills,
+                ft.Container(
+                    padding=14,
+                    border_radius=14,
+                    bgcolor=GREEN_SURFACE,
+                    border=ft.Border.all(1, GREEN_BORDER),
+                    content=ft.Column([
+                        ft.Text("Recent activity", size=13, weight=ft.FontWeight.W_600, color=TEXT_DARK),
+                        ft.Column(recent_rows, spacing=6),
+                    ], spacing=8),
+                ),
                 ft.Text("Character guide CRUD", color=TEXT_MID, weight=ft.FontWeight.W_600),
                 ft.Row(
                     [latin, bay, description, ft.Button("Add", on_click=add, bgcolor=GREEN_PRIMARY, color=WHITE)],
@@ -2228,6 +2393,11 @@ async def main(page: ft.Page) -> None:
     async def back_to_landing(_: Any) -> None:
         nonlocal view
         view = "landing"
+        render()
+
+    async def enter_about(_: Any) -> None:
+        nonlocal view
+        view = "about"
         render()
 
     # ─── Shared UI helpers ────────────────────────────────────────────────────
@@ -2424,6 +2594,21 @@ async def main(page: ft.Page) -> None:
                             ], spacing=12, horizontal_alignment=hero_align),
                         ),
 
+                        # ── about us section ──
+                        ft.Container(
+                            margin=ft.Margin.only(top=8 if mobile else 14),
+                            content=ft.Column([
+                                ft.Text("About Us", size=20 if mobile else 22, weight=ft.FontWeight.BOLD, color=TEXT_DARK, text_align=hero_text_align),
+                                ft.Text(
+                                    "ISALIN bridges everyday Filipino with the traditional Baybayin script through instant transliteration, OCR scanning, dictionary lookups, audio pronunciation, and guided practice.",
+                                    size=13 if mobile else 14,
+                                    color=TEXT_MID,
+                                    text_align=hero_text_align,
+                                ),
+                                build_about_cards(mobile),
+                            ], spacing=12, horizontal_alignment=hero_align),
+                        ),
+
                         # ── footer tagline ──
                         ft.Container(
                             padding=ft.Padding.only(top=8, bottom=12),
@@ -2432,6 +2617,86 @@ async def main(page: ft.Page) -> None:
                                 color=TEXT_MUTED, text_align=hero_text_align, size=13,
                             ),
                         ),
+                    ], spacing=16, scroll=ft.ScrollMode.AUTO),
+                )
+            )
+            return
+
+        # ══════════════════════════════════════════════════════════════════════
+        # ABOUT US
+        # ══════════════════════════════════════════════════════════════════════
+        if view == "about":
+            about_nav = [
+                logo_row(36 if mobile else 42, 16 if mobile else 18),
+                ft.Container(expand=True),
+                pill_button("Home", back_to_landing, primary=False),
+            ]
+            if not mobile:
+                about_nav.extend([
+                    pill_button("Try as Guest", enter_guest, primary=False),
+                    pill_button("Sign in", enter_auth),
+                ])
+            about_align = ft.CrossAxisAlignment.CENTER if mobile else ft.CrossAxisAlignment.START
+            about_text_align = ft.TextAlign.CENTER if mobile else ft.TextAlign.START
+            page.add(
+                ft.Container(
+                    expand=True,
+                    padding=ft.Padding.symmetric(horizontal=12 if mobile else pad_x, vertical=12 if mobile else pad_y),
+                    bgcolor=GREEN_SURFACE,
+                    content=ft.Column([
+                        ft.Row(about_nav, vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=8),
+                        ft.Container(
+                            margin=ft.Margin.only(top=8 if mobile else 16),
+                            padding=ft.Padding.symmetric(horizontal=18 if mobile else 40, vertical=22 if mobile else 36),
+                            border_radius=20 if mobile else 28,
+                            bgcolor=GREEN_PRIMARY,
+                            content=ft.Column([
+                                ft.Container(
+                                    padding=ft.Padding.symmetric(horizontal=12, vertical=5),
+                                    border_radius=20,
+                                    bgcolor=GREEN_MID,
+                                    content=ft.Text("ABOUT ISALIN", size=11, color=GOLD, weight=ft.FontWeight.BOLD),
+                                ),
+                                ft.Text("Preserving Baybayin for modern learners.", size=26 if mobile else 38, weight=ft.FontWeight.BOLD, color=WHITE, text_align=about_text_align),
+                                ft.Text(
+                                    "ISALIN bridges everyday Filipino with the traditional Baybayin script through instant transliteration, OCR scanning, dictionary lookups, audio pronunciation, and guided practice.",
+                                    size=14 if mobile else 16,
+                                    color=GREEN_LIGHT,
+                                    text_align=about_text_align,
+                                ),
+                            ], spacing=12, horizontal_alignment=about_align),
+                        ),
+                        ft.ResponsiveRow([
+                            ft.Container(
+                                col={"xs": 12, "md": 4},
+                                padding=18, border_radius=18, bgcolor=WHITE, border=ft.Border.all(1, GREEN_BORDER),
+                                content=ft.Column([
+                                    ft.Text("Our Mission", size=17, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+                                    ft.Text("Make learning Baybayin approachable and interactive for students, educators, and anyone curious about Philippine writing heritage.", size=13, color=TEXT_MUTED),
+                                ], spacing=6),
+                            ),
+                            ft.Container(
+                                col={"xs": 12, "md": 4},
+                                padding=18, border_radius=18, bgcolor=WHITE, border=ft.Border.all(1, GREEN_BORDER),
+                                content=ft.Column([
+                                    ft.Text("Key Capabilities", size=17, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+                                    ft.Text("Supports Filipino ↔ Baybayin conversion (virama and drop modes), camera/image OCR, Wiktionary word definitions, Tagalog TTS audio, and daily Word of the Day.", size=13, color=TEXT_MUTED),
+                                ], spacing=6),
+                            ),
+                            ft.Container(
+                                col={"xs": 12, "md": 4},
+                                padding=18, border_radius=18, bgcolor=WHITE, border=ft.Border.all(1, GREEN_BORDER),
+                                content=ft.Column([
+                                    ft.Text("Account & Security", size=17, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+                                    ft.Text("Signed-in learners unlock saved history, the Character Guide, and Practice Quiz tracking, backed by role-based access control and tamper-evident audit logs.", size=13, color=TEXT_MUTED),
+                                ], spacing=6),
+                            ),
+                        ], spacing=14, run_spacing=14),
+                        ft.Row([
+                            pill_button("Get started free", enter_guest),
+                            pill_button("Create account", enter_signup, primary=False),
+                            pill_button("Back to home", back_to_landing, primary=False),
+                        ], wrap=True, spacing=10, run_spacing=8),
                     ], spacing=16, scroll=ft.ScrollMode.AUTO),
                 )
             )
@@ -2646,7 +2911,7 @@ async def main(page: ft.Page) -> None:
             padding=16 if mobile else 22, border_radius=20,
             bgcolor=WHITE, border=ft.Border.all(1, GREEN_BORDER),
             content=ft.Column([
-                ft.Text("Filipino text", size=15, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+                input_panel_title,
                 input_text,
             ], spacing=10),
         )
@@ -2657,7 +2922,7 @@ async def main(page: ft.Page) -> None:
             content=ft.Column([
                 ft.Row([
                     ft.Row([
-                        ft.Text("Baybayin result", size=15, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+                        output_panel_title,
                         ft.Container(
                             padding=ft.Padding.symmetric(horizontal=8, vertical=3),
                             border_radius=10,
@@ -2668,6 +2933,9 @@ async def main(page: ft.Page) -> None:
                     ft.Row([
                         ft.IconButton(
                             icon=ft.Icons.VOLUME_UP,
+                            icon_size=18,
+                            padding=4,
+                            visual_density=ft.VisualDensity.COMPACT,
                             tooltip="Listen (Filipino pronunciation)",
                             icon_color=GREEN_PRIMARY,
                             on_click=lambda _: page.run_task(
@@ -2675,10 +2943,26 @@ async def main(page: ft.Page) -> None:
                                 (output_text.value if (direction.value or "fil_to_bay") == "bay_to_fil" else input_text.value) or "",
                             ),
                         ),
-                        ft.IconButton(icon=ft.Icons.COPY, tooltip="Copy output", icon_color=GREEN_PRIMARY, on_click=copy_output),
-                        ft.IconButton(icon=ft.Icons.IMAGE, tooltip="Export PNG card", icon_color=GREEN_PRIMARY, on_click=export_card),
-                    ], spacing=2),
-                ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                        ft.IconButton(
+                            icon=ft.Icons.COPY,
+                            icon_size=18,
+                            padding=4,
+                            visual_density=ft.VisualDensity.COMPACT,
+                            tooltip="Copy output",
+                            icon_color=GREEN_PRIMARY,
+                            on_click=copy_output,
+                        ),
+                        ft.IconButton(
+                            icon=ft.Icons.IMAGE,
+                            icon_size=18,
+                            padding=4,
+                            visual_density=ft.VisualDensity.COMPACT,
+                            tooltip="Export PNG card",
+                            icon_color=GREEN_PRIMARY,
+                            on_click=export_card,
+                        ),
+                    ], spacing=0),
+                ], wrap=True, spacing=6, run_spacing=6, alignment=ft.MainAxisAlignment.SPACE_BETWEEN, vertical_alignment=ft.CrossAxisAlignment.CENTER),
                 output_text,
             ], spacing=10),
         )
@@ -2732,7 +3016,7 @@ async def main(page: ft.Page) -> None:
 
         async def load_wotd(_: Any) -> None:
             direction.value = "fil_to_bay"
-            mode.visible = True
+            sync_direction_labels()
             input_text.value = wotd["word"]
             await translate(None)
 
@@ -2811,23 +3095,29 @@ async def main(page: ft.Page) -> None:
                 destinations.append(ft.NavigationBarDestination(icon=ft.Icons.HISTORY, label="History"))
                 tab_handlers.append(show_history)
                 tab_order.append("history")
-            destinations.append(ft.NavigationBarDestination(icon=ft.Icons.MENU_BOOK, label="Guide"))
-            tab_handlers.append(show_guide)
-            tab_order.append("guide")
-            destinations.append(ft.NavigationBarDestination(icon=ft.Icons.QUIZ, label="Practice"))
-            tab_handlers.append(show_quiz)
-            tab_order.append("quiz")
-            if state.role in {"editor", "admin"}:
+            if state.is_registered:
+                destinations.append(ft.NavigationBarDestination(icon=ft.Icons.MENU_BOOK, label="Guide"))
+                tab_handlers.append(show_guide)
+                tab_order.append("guide")
+                destinations.append(ft.NavigationBarDestination(icon=ft.Icons.QUIZ, label="Practice"))
+                tab_handlers.append(show_quiz)
+                tab_order.append("quiz")
+            if state.role == "editor":
                 destinations.append(ft.NavigationBarDestination(icon=ft.Icons.RATE_REVIEW, label="Reviews"))
                 tab_handlers.append(show_reviews)
                 tab_order.append("reviews")
             if state.is_admin:
+                destinations.append(ft.NavigationBarDestination(icon=ft.Icons.DASHBOARD, label="Admin"))
+                tab_handlers.append(admin_panel)
+                tab_order.append("admin")
+            elif state.role == "auditor":
                 destinations.append(ft.NavigationBarDestination(icon=ft.Icons.FACT_CHECK, label="Audit"))
                 tab_handlers.append(show_audit)
                 tab_order.append("audit")
-                destinations.append(ft.NavigationBarDestination(icon=ft.Icons.ADMIN_PANEL_SETTINGS, label="Admin"))
-                tab_handlers.append(admin_panel)
-                tab_order.append("admin")
+            if len(destinations) < 5:
+                destinations.append(ft.NavigationBarDestination(icon=ft.Icons.INFO_OUTLINE, label="About"))
+                tab_handlers.append(show_about)
+                tab_order.append("about")
 
             async def on_nav_change(e: Any) -> None:
                 idx = e.control.selected_index
@@ -2851,36 +3141,77 @@ async def main(page: ft.Page) -> None:
             )
         else:
             # Desktop sidebar
+            def nav_item(label: str, icon: Any, handler: Any, active: bool = False) -> ft.Container:
+                return ft.Container(
+                    border_radius=12,
+                    bgcolor=GOLD if active else ft.Colors.TRANSPARENT,
+                    padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+                    ink=True,
+                    on_click=handler,
+                    content=ft.Row([
+                        ft.Icon(icon, size=18, color=GREEN_DARK if active else GREEN_LIGHT),
+                        ft.Text(
+                            label,
+                            size=13,
+                            weight=ft.FontWeight.BOLD if active else ft.FontWeight.W_500,
+                            color=GREEN_DARK if active else WHITE,
+                            expand=True,
+                        ),
+                    ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                )
+
+            def nav_section(title: str) -> ft.Container:
+                return ft.Container(
+                    padding=ft.Padding.only(left=8, top=8, bottom=2),
+                    content=ft.Text(title, size=10, color=GREEN_LIGHT, weight=ft.FontWeight.W_700),
+                )
+
             sidebar_controls = [
                 ft.Container(
                     on_click=back_to_landing,
                     tooltip="Go to homepage",
-                    content=ft.Column([
-                        ft.Image(src="logo.jpg", width=52, height=52, border_radius=12),
-                        ft.Text("ISALIN", size=13, weight=ft.FontWeight.BOLD, color=GOLD),
-                    ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=4),
+                    padding=ft.Padding.only(bottom=4),
+                    content=ft.Row([
+                        ft.Image(src="logo.jpg", width=40, height=40, border_radius=10),
+                        ft.Column([
+                            ft.Text("ISALIN", size=15, weight=ft.FontWeight.BOLD, color=GOLD),
+                            ft.Text("Baybayin Studio", size=10, color=GREEN_LIGHT),
+                        ], spacing=0),
+                    ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
                 ),
                 ft.Divider(height=1, color="#2A8F4F"),
-                ft.Text("WORKSPACE", size=10, color=GREEN_LIGHT, weight=ft.FontWeight.W_600),
-                pill_button("Translator", show_translator, primary=workspace_tab == "translator"),
+                nav_section("WORKSPACE"),
+                nav_item("Translator", ft.Icons.TRANSLATE, show_translator, active=workspace_tab == "translator"),
             ]
             if state.role in {"user", "contributor", "editor", "admin"} or not state.is_registered:
-                sidebar_controls.append(pill_button("My history", show_history, primary=workspace_tab == "history"))
-            sidebar_controls.append(pill_button("Character guide", show_guide, primary=workspace_tab == "guide"))
-            sidebar_controls.append(pill_button("Practice quiz", show_quiz, primary=workspace_tab == "quiz"))
+                sidebar_controls.append(nav_item("My history", ft.Icons.HISTORY, show_history, active=workspace_tab == "history"))
+            if state.is_registered:
+                sidebar_controls.append(nav_item("Character guide", ft.Icons.MENU_BOOK, show_guide, active=workspace_tab == "guide"))
+                sidebar_controls.append(nav_item("Practice quiz", ft.Icons.QUIZ, show_quiz, active=workspace_tab == "quiz"))
+            sidebar_controls.append(nav_item("About us", ft.Icons.INFO_OUTLINE, show_about, active=workspace_tab == "about"))
             if state.role in {"editor", "admin"}:
-                sidebar_controls.append(pill_button("Reviews", show_reviews, primary=workspace_tab == "reviews"))
+                sidebar_controls.append(nav_section("MODERATION"))
+                sidebar_controls.append(nav_item("Reviews", ft.Icons.RATE_REVIEW, show_reviews, active=workspace_tab == "reviews"))
             if state.is_admin:
-                sidebar_controls.append(pill_button("Audit trail", show_audit, primary=workspace_tab == "audit"))
-                sidebar_controls.append(pill_button("Admin panel", admin_panel, primary=workspace_tab == "admin"))
+                sidebar_controls.append(nav_section("ADMINISTRATION"))
+                sidebar_controls.append(nav_item("Audit trail", ft.Icons.FACT_CHECK, show_audit, active=workspace_tab == "audit"))
+                sidebar_controls.append(nav_item("Admin dashboard", ft.Icons.DASHBOARD, admin_panel, active=workspace_tab == "admin"))
+            elif state.role == "auditor":
+                sidebar_controls.append(nav_section("AUDIT"))
+                sidebar_controls.append(nav_item("Audit trail", ft.Icons.FACT_CHECK, show_audit, active=workspace_tab == "audit"))
             sidebar_controls.extend([
                 ft.Container(expand=True),
-                ft.Text(f"Signed in as {state.username}" if state.is_registered else "Guest mode",
-                        color=GREEN_LIGHT, size=12),
-                pill_button(
-                    "Sign out" if state.is_registered else "Sign in / Create account",
+                ft.Divider(height=1, color="#2A8F4F"),
+                ft.Text(
+                    f"Signed in as {state.username}" if state.is_registered else "Guest mode",
+                    color=GREEN_LIGHT,
+                    size=12,
+                ),
+                nav_item(
+                    "Sign out" if state.is_registered else "Sign in",
+                    ft.Icons.LOGOUT if state.is_registered else ft.Icons.LOGIN,
                     logout if state.is_registered else enter_auth,
-                    primary=False,
+                    active=False,
                 ),
             ])
             sidebar = ft.Container(

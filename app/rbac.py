@@ -20,6 +20,7 @@ ROLE_PERMISSIONS = {
         "translation:read", "review:read", "review:approve", "review:delete",
         "glossary:create", "glossary:read", "glossary:update", "glossary:delete",
     ],
+    "auditor": ["audit:read", "audit:verify"],
     "admin": [
         "user:read", "user:manage",
         "translation:create", "translation:read", "translation:update", "translation:delete",

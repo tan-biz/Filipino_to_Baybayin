@@ -43,6 +43,16 @@ def test_role_permission_matrix(envdb,role,permission):
     db,users=envdb
     assert has_permission(db,users[role],permission)==(permission in PERMISSIONS[role])
 
+
+def test_auditor_can_read_and_verify_audit_but_not_translations(envdb):
+    db, users = envdb
+    token = issue_token(users["auditor"])
+
+    assert services.audit_rows(db, token) == []
+    assert services.verify_audit_chain(db, token) == (True, None)
+    with pytest.raises(PermissionDenied):
+        services.list_translations(db, token)
+
 def test_password_hash_and_generic_lockout(envdb):
     db,users=envdb
     assert login(db,'user','wrong-password-nope')[0] is None
@@ -110,7 +120,7 @@ def test_sqlite_backup_restore_preserves_rows_and_audit_chain(envdb,tmp_path):
     source_entries=[tuple(row) for row in db.execute('SELECT stamp,actor_id,action,target,outcome,prev_hash,entry_hash FROM audit_log ORDER BY id')]
     source_counts={table:db.execute(f'SELECT COUNT(*) n FROM {table}').fetchone()['n'] for table in tables}
     source_digest=hashlib.sha256(json.dumps({'counts':source_counts,'audit':source_entries},sort_keys=True).encode()).hexdigest()
-    assert counts=={'users':4,'translations':0,'glossaries':0,'review_requests':0,'audit_log':1}
+    assert counts=={'users':5,'translations':0,'glossaries':0,'review_requests':0,'audit_log':1}
     assert digest==source_digest
     assert verify_chain(copy)==(True,None)
     copy.close()
@@ -199,6 +209,18 @@ def test_PT08_encrypted_review_notes_are_unreadable_at_rest(envdb):
     stored = db.execute("SELECT notes_enc FROM review_requests WHERE id=?", (review_id,)).fetchone()[0]
     assert secret_note not in stored
     assert services.list_reviews(db, editor)[0]["notes"] == secret_note
+
+
+def test_encryption_fails_closed_without_or_with_invalid_key(monkeypatch):
+    from app.crypto import encrypt_field
+
+    monkeypatch.delenv("FERNET_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="FERNET_KEY is required"):
+        encrypt_field("synthetic note")
+
+    monkeypatch.setenv("FERNET_KEY", "not-a-valid-fernet-key")
+    with pytest.raises(RuntimeError, match="FERNET_KEY is invalid"):
+        encrypt_field("synthetic note")
 
 
 def test_PT09_editing_or_deleting_an_audit_row_is_detected(envdb):
@@ -350,7 +372,7 @@ def test_editor_content_management_and_admin_analytics(envdb):
     assert services.list_quiz_questions(db) == []
 
     summary = services.analytics_summary(db, admin_token)
-    assert summary["users"] == 4 and summary["active_users"] == 4
+    assert summary["users"] == 5 and summary["active_users"] == 5
 
 
 def test_dictionary_lookup_and_tts_url():
