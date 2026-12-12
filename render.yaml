@@ -2,18 +2,14 @@ services:
   - type: web
     name: isalin
     runtime: python
-    plan: starter
+    plan: free
     buildCommand: pip install -r requirements.txt
     startCommand: flet run --web --host 0.0.0.0 --port $PORT flet_app.py
-    disk:
-      name: isalin-data
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.10
       - key: DB_PATH
-        value: /var/data/isalin.db
+        value: /tmp/isalin.db
       - key: ADMIN_USERNAME
         sync: false
       - key: ADMIN_PASSWORD
