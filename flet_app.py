@@ -275,60 +275,29 @@ async def main(page: ft.Page) -> None:
             breakdown_list,
         ], spacing=8),
     )
-    image_preview = ft.Image(src=b"", width=320, height=220, fit=ft.BoxFit.CONTAIN, visible=False)
-    image_name = ft.Text("Step 1: choose an image or take a photo.", color=TEXT_MUTED, size=13)
     image_bytes: bytes | None = None
+    image_name = ft.Text("No image selected yet", color=TEXT_MUTED, size=12)
     extract_button: ft.Button | None = None
-    capture_button: ft.OutlinedButton | None = None
-    # Use the device camera on web and native mobile; Windows desktop uses OpenCV.
-    use_device_camera = bool(
+    camera_supported = bool(
         fc
         and (
             page.web
             or (page.platform is not None and page.platform.is_mobile())
         )
     )
-    camera = fc.Camera(
-        preview_enabled=True,
-        width=280,
-        height=160,
-    ) if use_device_camera else None
-    desktop_preview = ft.Image(
-        src=b"",
-        width=300,
-        height=170,
-        fit=ft.BoxFit.CONTAIN,
-        gapless_playback=True,
-        visible=False,
-    )
-    cam_cap: Any = None
-    cam_running = False
-    cam_task: asyncio.Task[None] | None = None
-    latest_frame: bytes | None = None
-    camera_hint = ft.Text(
-        "Click Open camera to start the live preview.",
-        color=TEXT_MUTED,
-        text_align=ft.TextAlign.CENTER,
-        size=13,
-    )
+    camera = fc.Camera(preview_enabled=True, expand=True) if camera_supported else None
+    camera_hint = ft.Text("Open the camera to capture a page.", color=TEXT_MUTED, size=12)
     camera_host = ft.Container(
-        width=320,
-        height=230,
-        padding=10,
-        bgcolor=GREEN_LIGHT,
-        border_radius=16,
-        border=ft.Border.all(1, GREEN_BORDER),
+        width=340,
+        height=200,
+        bgcolor="#101820",
+        alignment=ft.Alignment.CENTER,
+        clip_behavior=ft.ClipBehavior.HARD_EDGE,
         visible=False,
-        content=ft.Column(
-            [camera, camera_hint] if camera is not None else [
-                desktop_preview,
-                camera_hint,
-            ],
-            expand=True,
-            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-            spacing=8,
-        ),
+        content=None,
     )
+    camera_preview_section: ft.Container | None = None
+    capture_button: ft.Button | None = None
     file_picker = ft.FilePicker()
     clipboard = ft.Clipboard()
     url_launcher = ft.UrlLauncher()
@@ -337,19 +306,14 @@ async def main(page: ft.Page) -> None:
     def set_image(data: bytes, name: str) -> None:
         nonlocal image_bytes
         image_bytes = data
-        image_preview.src = data
-        image_preview.visible = True
-        image_name.value = f"Image ready: {name} · Tap Extract text when ready."
+        image_name.value = f"Ready to scan · {name}"
         if extract_button is not None:
             extract_button.disabled = False
-        if hasattr(page, '_preview_area'):
-            page._preview_area.visible = True
         page.update()
 
     async def handle_image_result(e: ft.FilePickerResultEvent) -> None:
         if e.files and e.files[0].bytes:
-            selected = e.files[0]
-            set_image(selected.bytes, selected.name)
+            set_image(e.files[0].bytes, e.files[0].name)
         else:
             notice("No image selected.")
         page.update()
@@ -366,184 +330,61 @@ async def main(page: ft.Page) -> None:
             set_image(files[0].bytes, files[0].name)
         page.update()
 
-    def stop_desktop_camera() -> None:
-        nonlocal cam_cap, cam_running, cam_task
-        cam_running = False
-        if cam_task is not None and not cam_task.done():
-            cam_task.cancel()
-        cam_task = None
-        if cam_cap is not None:
-            try:
-                cam_cap.release()
-            except Exception:
-                pass
-            cam_cap = None
-        desktop_preview.visible = False
-
-    def open_best_capture() -> Any:
-        import cv2
-        backends = [cv2.CAP_DSHOW, cv2.CAP_ANY] if os.name == "nt" else [cv2.CAP_ANY]
-        for idx in (0, 1):
-            for backend in backends:
-                cap = cv2.VideoCapture(idx, backend)
-                if cap is not None and cap.isOpened():
-                    ok, frame = cap.read()
-                    if ok and frame is not None:
-                        return cap
-                if cap is not None:
-                    cap.release()
-        return None
-
-    async def stream_desktop_camera() -> None:
-        nonlocal cam_running, latest_frame
-        import cv2
-        try:
-            while cam_running and cam_cap is not None:
-                ok, frame = await asyncio.to_thread(cam_cap.read)
-                if not ok or frame is None:
-                    await asyncio.sleep(0.05)
-                    continue
-                ok_enc, buf = await asyncio.to_thread(cv2.imencode, ".jpg", frame)
-                if ok_enc:
-                    jpg = buf.tobytes()
-                    latest_frame = jpg
-                    desktop_preview.src = jpg
-                    desktop_preview.visible = True
-                    page.update()
-                await asyncio.sleep(0.066)
-        except asyncio.CancelledError:
-            pass
-        except Exception as exc:
-            notice("Camera stream stopped unexpectedly.", True)
-            stop_desktop_camera()
-            page.update()
-
     async def open_camera(_: Any) -> None:
-        nonlocal cam_cap, cam_running, cam_task
-        if hasattr(page, "_preview_area"):
-            page._preview_area.visible = True
         if camera is None:
-            if cam_running:
-                stop_desktop_camera()
-                camera_host.visible = False
-                capture_button.visible = False
-                capture_button.disabled = True
-                notice("Camera closed.")
-                page.update()
-                return
-            try:
-                camera_host.visible = True
-                camera_hint.value = "Starting camera preview..."
-                capture_button.visible = True
-                capture_button.disabled = True
-                capture_button.content = "Starting camera…"
-                page.update()
-                cap = await asyncio.to_thread(open_best_capture)
-                if cap is None:
-                    camera_hint.value = "No camera found or camera is in use."
-                    capture_button.content = "Camera unavailable"
-                    notice("No camera was found on this device. Check Windows camera privacy settings.", True)
-                    page.update()
-                    return
-                cam_cap = cap
-                cam_running = True
-                camera_hint.value = "Preview active. Position the page in the frame, then capture."
-                capture_button.visible = True
-                capture_button.disabled = False
-                capture_button.content = "Capture photo"
-                notice("Camera ready. Capture a photo when the preview appears.")
-                page.update()
-                cam_task = asyncio.create_task(stream_desktop_camera())
-            except Exception as exc:
-                camera_hint.value = "Camera could not start."
-                capture_button.content = "Camera unavailable"
-                capture_button.disabled = True
-                notice("Camera is unavailable. Check that it is connected and permitted.", True)
-                page.update()
+            notice("Camera preview is unavailable on this platform.", True)
             return
-        try:
-            # Mount the Camera control in the visible tree before calling any
-            # method on it, otherwise Flet's invoke-method listener times out.
-            camera_host.visible = True
-            camera_hint.value = "Starting camera preview..."
+        if camera_preview_section is not None:
+            camera_preview_section.visible = True
+        camera_host.content = camera
+        camera_host.visible = True
+        camera_hint.value = "Starting camera…"
+        if capture_button is not None:
             capture_button.visible = True
             capture_button.disabled = True
-            capture_button.content = "Starting camera…"
-            page.update()
-            await asyncio.sleep(0.35)
+        page.update()
+        try:
+            await asyncio.sleep(0.25)
             cameras = await camera.get_available_cameras()
             if not cameras:
-                notice("No camera was found on this device.", True)
-                camera_hint.value = "No camera was found. Choose an image from your device instead."
-                capture_button.content = "Camera unavailable"
-                page.update()
-                return
-            selected_camera = next(
-                (
-                    available
-                    for available in cameras
-                    if available.lens_direction == fc.CameraLensDirection.BACK
-                ),
-                None,
+                raise RuntimeError("No camera found")
+            selected = next(
+                (item for item in cameras if item.lens_direction == fc.CameraLensDirection.BACK),
+                cameras[0],
             )
-            rear_camera_available = selected_camera is not None
-            if selected_camera is None:
-                selected_camera = cameras[0]
-            await camera.initialize(
-                selected_camera,
-                fc.ResolutionPreset.MEDIUM,
-                enable_audio=False,
-            )
-            if rear_camera_available:
-                camera_hint.value = "Rear camera ready. Position the page in the frame, then capture."
-                notice("Rear camera ready. Capture a photo when the preview appears.")
-            else:
-                camera_hint.value = "Rear camera unavailable; using the available camera. Position the page in the frame, then capture."
-                notice("Rear camera unavailable. Using the available camera.", True)
-            capture_button.visible = True
-            capture_button.disabled = False
-            capture_button.content = "Capture photo"
-            page.update()
-            await asyncio.sleep(0.2)
+            await camera.initialize(selected, fc.ResolutionPreset.MEDIUM, enable_audio=False)
+            await asyncio.sleep(0.15)
             camera.update()
-        except Exception as exc:
-            camera_hint.value = "Camera could not start. Check browser camera permission."
-            capture_button.visible = True
-            capture_button.disabled = True
-            capture_button.content = "Camera unavailable"
-            notice("Camera is unavailable. Check browser camera permission.", True)
+            camera_hint.value = "Camera ready. Position the page, then capture."
+            if capture_button is not None:
+                capture_button.disabled = False
+        except Exception:
+            camera_host.visible = False
+            camera_host.content = None
+            camera_hint.value = "Camera unavailable. Check browser permission or choose an image."
+            if capture_button is not None:
+                capture_button.visible = False
+            notice("Could not start the camera. Check browser camera permission.", True)
         page.update()
 
-    async def capture_image(_: Any) -> None:
+    async def capture_camera_image(_: Any) -> None:
         if camera is None:
-            if not cam_running or latest_frame is None:
-                notice("Open the camera first.", True)
-                page.update()
-                return
-            set_image(latest_frame, "camera-capture.png")
-            camera_hint.value = "Photo captured. Tap Extract text below to read the page."
-            page.update()
-            return
-        if not camera_host.visible:
-            notice("Open the camera first.", True)
-            page.update()
             return
         try:
-            captured = await camera.take_picture()
-            set_image(captured, "camera-capture.png")
-            camera_hint.value = "Photo captured. Tap Extract text below to read the page."
-        except Exception as exc:
+            photo = await camera.take_picture()
+            set_image(photo, "Camera capture")
+            camera_hint.value = "Photo captured. Extract the text below."
+        except Exception:
             notice("Could not capture the photo.", True)
         page.update()
 
     async def process_image() -> None:
         if not image_bytes:
-            notice("Insert or capture an image first.", True)
-            page.update()
+            notice("Choose an image first.", True)
             return
         if extract_button is not None:
             extract_button.disabled = True
-            extract_button.content = "Extracting text…"
+            extract_button.content = "Reading image…"
             page.update()
         try:
             import cv2
@@ -555,42 +396,34 @@ async def main(page: ft.Page) -> None:
                 pytesseract.pytesseract.tesseract_cmd = WINDOWS_TESSERACT
 
             def read_image() -> str:
-                array = np.frombuffer(image_bytes, dtype=np.uint8)
-                image = cv2.imdecode(array, cv2.IMREAD_COLOR)
+                image = cv2.imdecode(np.frombuffer(image_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
                 if image is None:
-                    raise ValueError("The image could not be decoded.")
+                    raise ValueError("Image could not be decoded")
                 raw_text, raw_conf = run_ocr(image, "eng")
-                processed_text, processed_conf = run_ocr(preprocess(image), "eng")
-                return (
-                    processed_text
-                    if processed_conf >= raw_conf
-                    else raw_text
-                )
+                clean_text, clean_conf = run_ocr(preprocess(image), "eng")
+                return clean_text if clean_conf >= raw_conf else raw_text
 
             input_text.value = await asyncio.to_thread(read_image)
             if not input_text.value.strip():
                 output_text.value = ""
                 refresh_breakdown("")
-                image_name.value = "No readable text found. Try a clearer, well-lit photo."
+                image_name.value = "No readable text found. Try a clearer image."
                 notice("No readable text was found in the image.", True)
             else:
                 direction.value = "fil_to_bay"
                 sync_direction_labels()
                 output_text.value = to_baybayin(input_text.value, mode.value or "virama")
                 refresh_breakdown(input_text.value)
-                image_name.value = "Text extracted. Review it in the Filipino text box below."
-                notice("Text extracted and translated automatically.")
+                image_name.value = "Text extracted and added to the translator."
+                notice("Text extracted and translated.")
         except Exception:
-            image_name.value = "Could not read this image. Try a clearer, well-lit photo."
-            notice("OCR could not process the image.", True)
+            image_name.value = "Could not read the image. Try a clearer image."
+            notice("OCR could not process this image.", True)
         finally:
             if extract_button is not None:
                 extract_button.disabled = False
-                extract_button.content = "Extract text"
-        page.update()
-
-    async def extract_image_text(_: Any = None) -> None:
-        await process_image()
+                extract_button.content = "Extract Filipino text"
+            page.update()
 
     async def play_pronunciation(text: str) -> None:
         """Open the Text-to-Speech API audio stream for the given Filipino text."""
@@ -991,7 +824,7 @@ async def main(page: ft.Page) -> None:
         t_align = ft.TextAlign.CENTER if mobile else ft.TextAlign.START
         items = [
             ("Our Mission", "Make learning Baybayin approachable and interactive for students, educators, and anyone exploring Philippine writing heritage.", ft.Icons.SCHOOL_OUTLINED, GREEN_LIGHT, GREEN_PRIMARY),
-            ("What ISALIN Offers", "Filipino ↔ Baybayin conversion (virama & drop), camera OCR, Wiktionary word meanings, Tagalog TTS audio, and daily Word of the Day.", ft.Icons.AUTO_AWESOME_OUTLINED, GOLD_LIGHT, GOLD_HOVER),
+            ("What ISALIN Offers", "Filipino ↔ Baybayin conversion (virama & drop), image OCR, Wiktionary word meanings, Tagalog TTS audio, and daily Word of the Day.", ft.Icons.AUTO_AWESOME_OUTLINED, GOLD_LIGHT, GOLD_HOVER),
             ("Account & Security", "Signed-in learners unlock saved history, the Character Guide, and Practice Quiz tracking, backed by role-based access and audit logs.", ft.Icons.VERIFIED_USER_OUTLINED, MAROON_LIGHT, MAROON),
         ]
         return ft.ResponsiveRow([
@@ -1036,7 +869,7 @@ async def main(page: ft.Page) -> None:
                     ),
                     ft.Text("Preserving Baybayin for modern learners.", size=22 if mobile else 26, weight=ft.FontWeight.BOLD, color=WHITE),
                     ft.Text(
-                        "ISALIN bridges everyday Filipino with the traditional Baybayin script through instant transliteration, OCR scanning, dictionary lookups, audio pronunciation, and guided practice.",
+                        "ISALIN bridges everyday Filipino with the traditional Baybayin script through instant transliteration, image scanning, dictionary lookups, audio pronunciation, and guided practice.",
                         size=13 if mobile else 14,
                         color=GREEN_LIGHT,
                     ),
@@ -1846,7 +1679,7 @@ async def main(page: ft.Page) -> None:
     ], spacing=6)
 
     async def login(_: Any) -> None:
-        nonlocal view, workspace_tab, quiz_score, quiz_total
+        nonlocal view, workspace_tab, quiz_score, quiz_total, image_bytes
         update_password_strength()
         try:
             await state.sign_in(email.value or "", password.value or "")
@@ -1893,25 +1726,19 @@ async def main(page: ft.Page) -> None:
         page.update()
 
     async def logout(_: Any) -> None:
-        nonlocal view, workspace_tab, quiz_score, quiz_total, image_bytes
+        nonlocal view, workspace_tab, quiz_score, quiz_total
         await state.sign_out()
         email.value = ""
         password.value = ""
         confirm_password.value = ""
         input_text.value = ""
         output_text.value = ""
+        image_bytes = None
+        image_name.value = "No image selected yet"
         direction.value = "fil_to_bay"
         mode.value = "virama"
         quiz_score = 0
         quiz_total = 0
-        image_bytes = None
-        image_preview.src = b""
-        image_preview.visible = False
-        image_name.value = "Step 1: choose an image or take a photo."
-        camera_host.visible = False
-        stop_desktop_camera()
-        if hasattr(page, "_preview_area"):
-            page._preview_area.visible = False
         refresh_breakdown("")
         status.value = ""
         workspace_tab = "translator"
@@ -2435,28 +2262,10 @@ async def main(page: ft.Page) -> None:
 
     # ─── RENDER (Mobile-First) ────────────────────────────────────────────────
     def render() -> None:
-        nonlocal content_panel, last_is_mobile, extract_button, capture_button
+        nonlocal content_panel, last_is_mobile, extract_button, camera_preview_section, capture_button
         mobile = is_mobile()
         last_is_mobile = mobile
-        if mobile:
-            scan_preview_width = max(220, min(320, (page.width or 400) - 80))
-            image_preview.width = scan_preview_width
-            camera_host.width = scan_preview_width
-            desktop_preview.width = scan_preview_width - 20
-            camera_hint.width = scan_preview_width - 20
-            image_name.width = max(220, (page.width or 400) - 60)
-            image_name.text_align = ft.TextAlign.CENTER
-            if camera is not None:
-                camera.width = scan_preview_width - 20
-        else:
-            image_preview.width = 320
-            camera_host.width = 320
-            desktop_preview.width = 300
-            camera_hint.width = None
-            image_name.width = None
-            image_name.text_align = ft.TextAlign.START
-            if camera is not None:
-                camera.width = 280
+        camera_host.width = max(250, min(340, (page.width or 400) - 64)) if mobile else 340
         content.controls.clear()
         page.controls.clear()
         page.navigation_bar = None
@@ -2572,7 +2381,7 @@ async def main(page: ft.Page) -> None:
                                                 content=ft.Text("⎙", size=20, color=GOLD_HOVER),
                                             ),
                                             ft.Text("Scan & save", size=17, weight=ft.FontWeight.BOLD, color=TEXT_DARK, text_align=hero_text_align),
-                                            ft.Text("Use OCR to scan an image, then save translations to your private history.", color=TEXT_MUTED, size=13, text_align=hero_text_align),
+                                            ft.Text("Scan Filipino text from an image, then save the translation to your history.", color=TEXT_MUTED, size=13, text_align=hero_text_align),
                                         ], spacing=8, horizontal_alignment=hero_align),
                                     ),
                                     ft.Container(
@@ -2600,7 +2409,7 @@ async def main(page: ft.Page) -> None:
                             content=ft.Column([
                                 ft.Text("About Us", size=20 if mobile else 22, weight=ft.FontWeight.BOLD, color=TEXT_DARK, text_align=hero_text_align),
                                 ft.Text(
-                                    "ISALIN bridges everyday Filipino with the traditional Baybayin script through instant transliteration, OCR scanning, dictionary lookups, audio pronunciation, and guided practice.",
+                                    "ISALIN bridges everyday Filipino with the traditional Baybayin script through instant transliteration, image scanning, dictionary lookups, audio pronunciation, and guided practice.",
                                     size=13 if mobile else 14,
                                     color=TEXT_MID,
                                     text_align=hero_text_align,
@@ -2659,7 +2468,7 @@ async def main(page: ft.Page) -> None:
                                 ),
                                 ft.Text("Preserving Baybayin for modern learners.", size=26 if mobile else 38, weight=ft.FontWeight.BOLD, color=WHITE, text_align=about_text_align),
                                 ft.Text(
-                                    "ISALIN bridges everyday Filipino with the traditional Baybayin script through instant transliteration, OCR scanning, dictionary lookups, audio pronunciation, and guided practice.",
+                        "ISALIN bridges everyday Filipino with the traditional Baybayin script through instant transliteration, image scanning, dictionary lookups, audio pronunciation, and guided practice.",
                                     size=14 if mobile else 16,
                                     color=GREEN_LIGHT,
                                     text_align=about_text_align,
@@ -2680,7 +2489,7 @@ async def main(page: ft.Page) -> None:
                                 padding=18, border_radius=18, bgcolor=WHITE, border=ft.Border.all(1, GREEN_BORDER),
                                 content=ft.Column([
                                     ft.Text("Key Capabilities", size=17, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
-                                    ft.Text("Supports Filipino ↔ Baybayin conversion (virama and drop modes), camera/image OCR, Wiktionary word definitions, Tagalog TTS audio, and daily Word of the Day.", size=13, color=TEXT_MUTED),
+                                    ft.Text("Supports Filipino ↔ Baybayin conversion (virama and drop modes), image OCR, Wiktionary word definitions, Tagalog TTS audio, and daily Word of the Day.", size=13, color=TEXT_MUTED),
                                 ], spacing=6),
                             ),
                             ft.Container(
@@ -2790,120 +2599,6 @@ async def main(page: ft.Page) -> None:
             bgcolor=GREEN_LIGHT,
             content=ft.Text(state.username or "GUEST", size=10 if mobile else 11, color=GREEN_PRIMARY, weight=ft.FontWeight.BOLD),
         )
-
-        # ── image / OCR panel (hidden by default, toggled by button) ──
-        choose_image_button = ft.Button(
-            "Choose image" if mobile else "Insert image",
-            icon=ft.Icons.PHOTO_LIBRARY_OUTLINED,
-            bgcolor=GREEN_LIGHT,
-            color=GREEN_PRIMARY,
-            height=44,
-            expand=mobile,
-            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=12)),
-            action=ft.PickFiles(
-                file_picker,
-                file_type=ft.FilePickerFileType.IMAGE,
-                allow_multiple=False,
-                with_data=True,
-            ),
-        )
-        open_camera_button = ft.Button(
-            "Rear camera" if mobile else "Open camera",
-            icon=ft.Icons.CAMERA_ALT_OUTLINED,
-            bgcolor=GREEN_LIGHT,
-            color=GREEN_PRIMARY,
-            on_click=open_camera,
-            height=44,
-            expand=mobile,
-            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=12)),
-        )
-        capture_button = ft.Button(
-            "Capture photo",
-            icon=ft.Icons.CAMERA,
-            bgcolor=GOLD,
-            color=TEXT_DARK,
-            on_click=capture_image,
-            visible=cam_running or (camera is not None and camera_host.visible),
-            disabled=not cam_running and not (camera is not None and camera_host.visible),
-            height=44,
-            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=12)),
-        )
-        camera_host.height = 300 if mobile else 280
-        camera_host.content = ft.Column(
-            [camera if camera is not None else desktop_preview, camera_hint],
-            expand=True,
-            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-            spacing=8,
-        )
-        preview_area = ft.Container(
-            visible=False,
-            alignment=ft.Alignment.CENTER,
-            content=ft.Column([
-                ft.Row(
-                    [image_preview, camera_host],
-                    wrap=True,
-                    spacing=12,
-                    alignment=ft.MainAxisAlignment.CENTER,
-                    run_alignment=ft.MainAxisAlignment.CENTER,
-                ),
-                capture_button,
-            ], spacing=8, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
-        )
-        page._preview_area = preview_area
-        extract_button = ft.Button(
-            "Extract text",
-            icon=ft.Icons.TEXT_FIELDS,
-            on_click=extract_image_text,
-            bgcolor=GREEN_PRIMARY,
-            color=WHITE,
-            disabled=image_bytes is None,
-            height=44,
-            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=12)),
-        )
-        scan_actions = (
-            ft.Row([choose_image_button, open_camera_button], spacing=8)
-            if mobile else ft.Row([
-                choose_image_button,
-                open_camera_button,
-            ], wrap=True, spacing=8)
-        )
-        image_panel = ft.Container(
-            visible=False,
-            padding=16 if mobile else 20, border_radius=20,
-            bgcolor=WHITE, border=ft.Border.all(1, GREEN_BORDER),
-            content=ft.Column([
-                ft.Row([
-                    ft.Column([
-                        ft.Text("Scan text from a page", size=16 if mobile else 17, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
-                        ft.Text(
-                            "Upload an image or snap a photo, then tap Extract text below.",
-                            color=TEXT_MUTED,
-                            size=12,
-                        ),
-                    ], spacing=2, expand=True),
-                    ft.IconButton(
-                        icon=ft.Icons.CLOSE,
-                        icon_size=18,
-                        icon_color=TEXT_MUTED,
-                        tooltip="Close scanner",
-                        on_click=lambda _: toggle_scan_panel(None),
-                    ),
-                ], vertical_alignment=ft.CrossAxisAlignment.START),
-                scan_actions,
-                image_name,
-                preview_area,
-                extract_button,
-            ], spacing=10, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
-        )
-
-        def toggle_scan_panel(_: Any) -> None:
-            image_panel.visible = not image_panel.visible
-            if not image_panel.visible:
-                stop_desktop_camera()
-                camera_host.visible = False
-                capture_button.visible = False
-                capture_button.disabled = True
-            page.update()
 
         # ── input / output cards (stack on mobile, side-by-side on desktop) ──
         input_panel = ft.Container(
@@ -3053,6 +2748,96 @@ async def main(page: ft.Page) -> None:
             ),
         )
 
+        upload_button = ft.Button(
+            "Choose image",
+            icon=ft.Icons.UPLOAD_FILE_OUTLINED,
+            bgcolor=GREEN_LIGHT,
+            color=GREEN_PRIMARY,
+            height=42,
+            on_click=pick_image,
+            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=12)),
+        )
+        camera_button = ft.Button(
+            "Open camera",
+            icon=ft.Icons.CAMERA_ALT_OUTLINED,
+            bgcolor=GREEN_LIGHT,
+            color=GREEN_PRIMARY,
+            height=42,
+            on_click=open_camera,
+            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=12)),
+        )
+        capture_button = ft.Button(
+            "Capture photo",
+            icon=ft.Icons.CAMERA,
+            bgcolor=GOLD,
+            color=TEXT_DARK,
+            height=42,
+            visible=False,
+            disabled=True,
+            on_click=capture_camera_image,
+            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=12)),
+        )
+        extract_button = ft.Button(
+            "Extract Filipino text",
+            icon=ft.Icons.TEXT_FIELDS,
+            on_click=lambda _: page.run_task(process_image),
+            bgcolor=GREEN_PRIMARY,
+            color=WHITE,
+            disabled=image_bytes is None,
+            height=44,
+            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=12)),
+        )
+
+        def toggle_scan_panel(_: Any) -> None:
+            scan_panel.visible = not scan_panel.visible
+            if not scan_panel.visible:
+                camera_host.visible = False
+                camera_host.content = None
+                if camera_preview_section is not None:
+                    camera_preview_section.visible = False
+            page.update()
+
+        camera_preview_section = ft.Container(
+            visible=False,
+            content=ft.Column([
+                camera_host,
+                camera_hint,
+                capture_button,
+            ], spacing=8, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+        )
+
+        scan_panel = ft.Container(
+            visible=False,
+            padding=16 if mobile else 20,
+            border_radius=18,
+            bgcolor=WHITE,
+            border=ft.Border.all(1, GREEN_BORDER),
+            content=ft.Column([
+                ft.Row([
+                    ft.Icon(ft.Icons.DOCUMENT_SCANNER_OUTLINED, color=GREEN_PRIMARY, size=24),
+                    ft.Column([
+                        ft.Text("Scan text from an image", size=16, weight=ft.FontWeight.BOLD, color=TEXT_DARK),
+                        ft.Text("Upload a clear photo of Filipino text. We’ll add the result to the translator.", size=12, color=TEXT_MUTED),
+                    ], spacing=3, expand=True),
+                    ft.IconButton(
+                        icon=ft.Icons.CLOSE,
+                        tooltip="Close image scanner",
+                        icon_color=TEXT_MUTED,
+                        on_click=toggle_scan_panel,
+                    ),
+                ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                ft.Text("Select a clear photo of Filipino text to extract it.", color=TEXT_MUTED, size=12),
+                ft.Row(
+                    [upload_button, camera_button] if camera is not None else [upload_button],
+                    wrap=True,
+                    spacing=8,
+                ),
+                camera_preview_section,
+                image_name,
+                extract_button,
+            ], spacing=12, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
+        )
+
         translator_body = ft.Column([
             welcome_banner,
             wotd_card,
@@ -3061,7 +2846,7 @@ async def main(page: ft.Page) -> None:
                 pill_button("Baybayin keyboard", open_keyboard, primary=False, icon=ft.Icons.KEYBOARD_ALT_OUTLINED),
                 pill_button("How Baybayin works", show_baybayin_info, primary=False, icon=ft.Icons.INFO_OUTLINE),
             ], wrap=True, spacing=8, run_spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-            image_panel,
+            scan_panel,
             ft.ResponsiveRow([input_panel, output_panel], spacing=14, run_spacing=14),
             ft.Container(
                 padding=14, border_radius=18,
@@ -3255,7 +3040,6 @@ async def main(page: ft.Page) -> None:
     def handle_close(_: Any) -> None:
         nonlocal session_closed
         session_closed = True
-        stop_desktop_camera()
         try:
             db.close()
         except Exception:
