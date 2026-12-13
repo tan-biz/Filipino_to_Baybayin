@@ -412,9 +412,10 @@ async def main(page: ft.Page) -> None:
                 refresh_breakdown(input_text.value)
                 image_name.value = "Text extracted and added to the translator."
                 notice("Text extracted and translated.")
-        except Exception:
-            image_name.value = "Could not read the image. Try a clearer image."
-            notice("OCR could not process this image.", True)
+        except Exception as exc:
+            logging.exception("OCR processing failed for the selected image")
+            image_name.value = f"OCR failed ({type(exc).__name__}). Check server logs."
+            notice("OCR could not process this image. Check the service logs for details.", True)
         finally:
             if extract_button is not None:
                 extract_button.disabled = False
@@ -2959,8 +2960,8 @@ async def main(page: ft.Page) -> None:
 
             sidebar_controls = [
                 ft.Container(
-                    on_click=back_to_landing,
-                    tooltip="Go to homepage",
+                    on_click=show_about,
+                    tooltip="About us",
                     padding=ft.Padding.only(bottom=4),
                     content=ft.Row([
                         ft.Image(src="logo.jpg", width=40, height=40, border_radius=10),
