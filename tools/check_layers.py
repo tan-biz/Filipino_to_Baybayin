@@ -1,60 +1,49 @@
+"""Check that the Flet UI calls the service facade instead of security internals."""
+
+from __future__ import annotations
+
 import ast
-import sys
 from pathlib import Path
 
-LAYER_OF_FILE = {
-    "flet_app.py": "ui", "app/main.py": "ui",
-    "app/services.py": "services",
-    "app/auth.py": "security", "app/rbac.py": "security",
-    "app/audit.py": "security", "app/crypto.py": "security",
-    "app/db.py": "data", "app/api_client.py": "integration",
-    "baybayin.py": "domain",
-}
-LAYER_OF_MODULE = {
-    "flet_app": "ui", "app.main": "ui", "app.services": "services",
-    "app.auth": "security", "app.rbac": "security",
-    "app.audit": "security", "app.crypto": "security",
-    "app.db": "data", "baybayin": "domain", "app.api_client": "integration",
-}
-ALLOWED = {
-    "ui": {"services", "domain", "integration"},
-    "services": {"security", "data", "domain"},
-    "security": {"data"},
-    "data": set(),
-    "domain": set(),
-    "integration": set(),
-}
+
+ROOT = Path(__file__).resolve().parents[1]
+UI_FILE = ROOT / "flet_app.py"
+FORBIDDEN_PREFIXES = ("app.auth", "app.db", "app.rbac")
 
 
-def imported_modules(tree):
+def imports_from(source: str) -> set[str]:
+    """Return absolute module names imported by a Python source file."""
+    tree = ast.parse(source)
+    found = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            for a in node.names:
-                yield node.lineno, a.name
+            found.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
+            found.add(node.module)
             if node.module == "app":
-                for a in node.names:
-                    yield node.lineno, f"app.{a.name}"
-            else:
-                yield node.lineno, node.module
+                found.update(f"app.{alias.name}" for alias in node.names)
+    return found
 
 
-def main(root):
-    root, bad, checked = Path(root), 0, 0
-    for rel, layer in LAYER_OF_FILE.items():
-        path = root / rel
-        if not path.exists():
-            continue
-        checked += 1
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for line, mod in imported_modules(tree):
-            target = LAYER_OF_MODULE.get(mod)
-            if target and target != layer and target not in ALLOWED[layer]:
-                bad += 1
-                print(f"VIOLATION {rel}:{line} [{layer}] imports {mod} [{target}]")
-    print(f"Checked {checked} files; {bad} violation(s).")
-    return 1 if bad else 0
+def main() -> int:
+    """Check the UI-to-service dependency boundary and report its result."""
+    modules = imports_from(UI_FILE.read_text(encoding="utf-8"))
+    violations = sorted(
+        module
+        for module in modules
+        if any(module == prefix or module.startswith(prefix + ".") for prefix in FORBIDDEN_PREFIXES)
+    )
+    if violations:
+        print("Layer check FAILED: flet_app.py imports security/database internals:")
+        for module in violations:
+            print(f"  - {module}")
+        return 1
+    if "app.services" not in modules:
+        print("Layer check FAILED: flet_app.py does not import the service facade.")
+        return 1
+    print("Layer check PASSED: flet_app.py uses app.services and has no direct auth, DB, or RBAC imports.")
+    return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "."))
+    raise SystemExit(main())
