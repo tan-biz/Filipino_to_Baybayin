@@ -1772,7 +1772,7 @@ async def main(page: ft.Page) -> None:
         )
         new_user_role = ft.Dropdown(
             label="New account role", value="user", width=None if mobile else 180,
-            options=[ft.dropdown.Option(r) for r in ("user", "contributor", "editor", "auditor", "admin")],
+            options=[ft.dropdown.Option(r) for r in ("user", "contributor", "editor", "admin")],
         )
 
         async def add_account(_: Any) -> None:
@@ -1905,7 +1905,7 @@ async def main(page: ft.Page) -> None:
             role_dropdown = ft.Dropdown(
                 label="Role" if mobile else None,
                 value=role,
-                options=[ft.dropdown.Option(r) for r in ("user", "contributor", "editor", "auditor", "admin")],
+                options=[ft.dropdown.Option(r) for r in ("user", "contributor", "editor", "admin")],
                 on_select=lambda e, uid=row["id"]: page.run_task(change_account_role, uid, e.control.value),
                 width=None if mobile else 150,
             )
