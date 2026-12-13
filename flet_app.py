@@ -2991,31 +2991,40 @@ async def main(page: ft.Page) -> None:
             elif state.role == "auditor":
                 sidebar_controls.append(nav_section("AUDIT"))
                 sidebar_controls.append(nav_item("Audit trail", ft.Icons.FACT_CHECK, show_audit, active=workspace_tab == "audit"))
-            sidebar_controls.extend([
-                ft.Container(expand=True),
-                ft.Divider(height=1, color="#2A8F4F"),
-                ft.Text(
-                    f"Signed in as {state.username}" if state.is_registered else "Guest mode",
-                    color=GREEN_LIGHT,
-                    size=12,
-                ),
-                nav_item(
-                    "Sign out" if state.is_registered else "Sign in",
-                    ft.Icons.LOGOUT if state.is_registered else ft.Icons.LOGIN,
-                    logout if state.is_registered else enter_auth,
-                    active=False,
-                ),
-            ])
             sidebar = ft.Container(
                 width=200, padding=20, border_radius=24,
                 bgcolor=GREEN_DARK,
-                content=ft.Column(sidebar_controls, spacing=10),
+                content=ft.Column([
+                    ft.Column(
+                        sidebar_controls,
+                        spacing=10,
+                        scroll=ft.ScrollMode.AUTO,
+                        expand=True,
+                    ),
+                    ft.Divider(height=1, color="#2A8F4F"),
+                    ft.Text(
+                        f"Signed in as {state.username}" if state.is_registered else "Guest mode",
+                        color=GREEN_LIGHT,
+                        size=12,
+                    ),
+                    nav_item(
+                        "Sign out" if state.is_registered else "Sign in",
+                        ft.Icons.LOGOUT if state.is_registered else ft.Icons.LOGIN,
+                        logout if state.is_registered else enter_auth,
+                        active=False,
+                    ),
+                ], spacing=10, expand=True),
             )
             page.add(
                 ft.Container(
                     expand=True, padding=20,
                     bgcolor=GREEN_SURFACE, border_radius=28,
-                    content=ft.Row([sidebar, workspace_main], expand=True, spacing=20),
+                    content=ft.Row(
+                        [sidebar, workspace_main],
+                        expand=True,
+                        spacing=20,
+                        vertical_alignment=ft.CrossAxisAlignment.STRETCH,
+                    ),
                 )
             )
 
