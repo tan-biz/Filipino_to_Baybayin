@@ -1,37 +1,37 @@
-﻿# ISALIN Secure Filipino to Baybayin Access Control System
+# ISALIN Secure Filipino to Baybayin Access Control System
 
-ISALIN lets administrators manage accounts, content, and analytics; editors review submitted translations and maintain the character guide, Word of the Day, and quiz content; contributors save translations and submit entries for review; and users save and favorite their own translation history and track quiz progress while the service layer blocks IDOR, self-approval, unauthorized role changes, and token tampering.
+ISALIN is a Filipino and Baybayin learning application built with Python and Flet. It combines transliteration and learning tools with user accounts, role based access control, protected translation and review workflows, audit logging, and SQLite storage.
 
-## Key Features
+## Project Demo
 
-- **Filipino ↔ Baybayin Translator:** Live transliteration with `virama` / `drop` final-consonant modes, reverse `Baybayin → Filipino` mode, syllable breakdown, pop-up Baybayin keyboard, and PNG card export.
-- **Dictionary Lookup & Audio Pronunciation:** Look up word definitions and example usage via the Wiktionary REST API (with Free Dictionary API fallback) and play Tagalog/Filipino pronunciation via Text-to-Speech (`app/api_client.py`).
-- **Daily Word of the Day:** Automatically rotates daily across custom editor entries and built-in vocabulary, with midnight refresh.
-- **Image OCR:** Extract Filipino text from uploaded images and send it to the translator.
-- **Camera scan:** Capture a page from the browser camera; the live preview stays hidden until opened.
-- **Learning & Practice:** Interactive Baybayin vowel/consonant chart with pronunciation audio, 4-choice practice quiz with saved scores, and translation favorites/history.
+[Watch the ISALIN video demo on YouTube](https://youtu.be/4HmX7jsWr_Q?si=5-VblxXZtC9maWGh)
 
-## Track and Project Context
+## Features
 
-- **Track:** B1. This IAS project adds authentication, access control, audit, encryption, tests, and security documentation to the existing CCCS 106 Flet learning app.
-- **Submission:** Individual submission with instructor consent, as reported by the student. Attach the actual consent and student identity evidence in the course submission.
-- **Organization:** A fictional school learning group. All included accounts and records are synthetic.
-- **SDGs:** SDG 4 (Quality Education) is relevant because the app supports language learning. SDG 16 (Peace, Justice, and Strong Institutions) is relevant because protected actions are permission-checked and audited.
+- **Filipino ↔ Baybayin translator:** Live transliteration, reverse transliteration, `virama` and `drop` final consonant modes, syllable breakdown, an on screen Baybayin keyboard, and PNG card export.
+- **Dictionary and pronunciation:** Looks up definitions and examples through the Wiktionary REST API, with the Free Dictionary API as a fallback. Text to speech is provided through `app/api_client.py`.
+- **Word of the Day:** Rotates through built in vocabulary and custom editor entries, with a daily refresh.
+- **Image OCR:** Extracts text from uploaded images for translation using OpenCV and Tesseract through Pytesseract.
+- **Camera scan:** Captures a page using the browser camera.
+- **Learning and practice:** Baybayin chart, pronunciation audio, four choice quiz, saved quiz scores, and translation history and favorites.
+- **Protected workflows:** Services enforce account permissions and ownership checks for translations, reviews, glossary, quiz content, and audit records.
 
 ## Roles
 
-| Role | Permissions (`app/rbac.py`) | Allowed work |
-|---|---|---|
-| `admin` | All 16 permissions (`user:*`, `translation:*`, `review:*`, `glossary:*`, `audit:*`) | Full access: manage accounts and roles, view analytics, read/verify the audit trail, manage guide/Word of the Day/quiz content, approve/delete reviews, and manage own translations |
-| `editor` | `translation:read`, `review:read`, `review:approve`, `review:delete`, `glossary:create`, `glossary:read`, `glossary:update`, `glossary:delete` | Read translations and review requests, approve/reject another user's request, delete review requests, and manage guide, Word of the Day, and quiz content |
-| `auditor` | `audit:read`, `audit:verify` | Read and verify the tamper-evident audit trail without managing application data |
-| `contributor` | `translation:create`, `translation:read`, `translation:update`, `translation:delete`, `review:create`, `glossary:read` | Create, read, update, favorite, and delete own translations; submit translations for review; read the public guide and save practice quiz scores |
-| `user` | `translation:create`, `translation:read`, `translation:update`, `translation:delete`, `glossary:read` | Create, read, update, favorite, and delete own translations; read the public guide and save practice quiz scores |
-| `guest` *(unauthenticated)* | Public UI only (no DB role) | Translate text, scan images, use the Baybayin chart/keyboard, look up word meanings/audio, and try the practice quiz without saving history |
+Permissions are defined in [`app/rbac.py`](app/rbac.py). The administrator role has all 16 configured permissions.
+
+| Role | Access summary |
+|---|---|
+| `admin` | Manage accounts and roles, view analytics, read and verify audit records, manage learning content, reviews, and translations. |
+| `editor` | Read translations and review requests, approve or reject reviews, and manage the character guide, Word of the Day, and custom quiz questions. |
+| `auditor` | Read and verify the tamper evident audit trail. |
+| `contributor` | Create and manage their own translations, submit translations for review, read the public guide, and save quiz scores. |
+| `user` | Create and manage their own translations, read the public guide, and save quiz scores. |
+| `guest` | Use public learning and translation features without saving account history. Guests have no database role. |
 
 ## Run Locally
 
-Requires Python 3.12 or newer and SQLite (included with Python).
+Requires Python 3.12 or newer. SQLite is included with Python.
 
 ```powershell
 python -m venv .venv
@@ -40,62 +40,85 @@ pip install -r requirements.txt
 Copy-Item .env.example .env
 ```
 
-Replace all sample values in `.env` with fresh secrets before running. Generate a Fernet key with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. Generate `JWT_SECRET` and `AUDIT_KEY` using Python's `secrets` module. Set a unique `ADMIN_USERNAME` and an `ADMIN_PASSWORD` of at least 12 characters and at most 72 UTF-8 bytes.
-
-Initialize the schema and fictional accounts. The script prompts for administrator credentials if they are not set in the environment. It prints generated demo-user passwords only on first creation; store those outside the repository.
+Edit `.env` and replace every sample value before launching. Do not commit the populated `.env` file. Generate a Fernet key with:
 
 ```powershell
-python -m data.seed_demo
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Set a unique `ADMIN_USERNAME` and `ADMIN_PASSWORD`. The password must have at least 12 characters and no more than 72 UTF-8 bytes. Set strong random values for `JWT_SECRET` and `AUDIT_KEY` as well.
+
+Launch the application from the repository root:
+
+```powershell
 python -m app.main
-# Or run the Flet web UI:
+```
+
+Or run the Flet web UI locally:
+
+```powershell
 flet run --web --port 8000 flet_app.py
 ```
 
-If admin sign-in does not work, run `python -m app.diagnostics` from this same project folder. It prints the selected database path and non-secret status checks for the configured admin account, password match, lock status, and token setup.
+At startup, the application initializes its schema and creates or activates the configured administrator account if needed. `data/seed_demo.py` currently contains sample data definitions but does not provide a runnable demo-account seeding command; no demo user passwords are supplied by this repository.
 
-For a web deployment, set `DB_PATH`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `JWT_SECRET`, `AUDIT_KEY`, and `FERNET_KEY` in the hosting environment. Use a persistent disk for `DB_PATH`; ephemeral storage recreates the database and account data on every deploy. The web startup creates the configured admin account if it is absent and keeps it active.
+If administrator sign in fails, run `python -m app.diagnostics` from the repository root. It reports the selected database path and non secret status checks for the configured admin account, password match, lock state, and token setup.
 
-Demo usernames seeded by `data/seed_demo.py` are `magsaysay_t1` (`user`), `delacruz_t2` (`contributor`), and `santos_rev` (`editor`); their generated passwords are printed once by the seed command. The admin username is the value of `ADMIN_USERNAME`.
+For a web deployment, set `DB_PATH`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `JWT_SECRET`, `AUDIT_KEY`, and `FERNET_KEY` in the hosting environment. Use persistent storage for `DB_PATH`; ephemeral storage will lose the database and account data when the deployment restarts. Protect all secrets and database backups.
 
-Run tests and scans:
+## Checks and Maintenance
+
+Run the automated tests and static checks from the repository root:
 
 ```powershell
 python -m pytest -q
 python -m bandit -r . -x .\tests,.\.venv,test_baybayin.py -f txt -o security\bandit_report.txt
 python -m pip_audit -r requirements.txt
-python -m app.db verify-audit
+python -m app.audit verify
 python tools/check_layers.py
 python tools/trace_check.py docs/testing/requirements.csv docs/testing/test_cases.csv
 python tools/pm_toolkit.py risk docs/planning/risks.csv
 ```
 
-Create and restore a backup:
+`python tools/check_layers.py` checks imports in `flet_app.py`: the UI must import `app.services` and must not directly import `app.auth`, `app.db`, or `app.rbac`. Its result applies to that check only; it does not validate every Python file in the repository.
+
+Create and restore a database backup:
 
 ```powershell
 python -m app.db backup backups\isalin.db
 python -m app.db restore backups\isalin.db data\isalin-restored.db
 ```
 
-## Data and Security Summary
+Keep the SQLite database and its `.audit-head` sidecar together when backing up or restoring. Audit verification uses the configured audit key.
 
-The application stores accounts and role permissions, translations, public glossary records, review requests, audit events, and revoked token IDs in SQLite. Reviewer notes are Fernet-encrypted. Password hashes use bcrypt. Role and ownership checks are performed in `app/services.py` (using `@require()` decorators from `app/rbac.py` and a clean service facade so `flet_app.py` has no direct database, auth, or RBAC imports); the Flet interface is not the authorization boundary. A signed audit-head sidecar accompanies the SQLite chain and must be retained with backups.
+## Data and Security
 
-IAS assignment documents are collected in `docs/`: the [RBAC gate check](docs/rbac_gate_check.md), [security design](docs/security_design.md), [threat model and risks](docs/threat_model_and_risks.md), [policy and compliance](docs/policy_and_compliance.md), [business impact and recovery](docs/bia_and_recovery.md), [test and penetration report](docs/test_and_pentest_report.md), [development log](docs/dev_log.md), and [contribution and AI statement](docs/contribution_and_ai_statement.md). Review the evidence gaps in these documents and add the actual team, manual test, peer test, and recording details before submission.
+ISALIN stores accounts, role assignments, translations, glossary entries, review requests, quiz content and scores, and audit events in SQLite. Passwords are bcrypt hashed. Reviewer notes are Fernet encrypted. Role checks and ownership enforcement happen in `app/services.py`; hiding a control in the Flet interface is not an authorization boundary. A signed audit head accompanies the audit chain. The application does not encrypt the full SQLite database, so protect the database, sidecar, secrets, and backups using host level access controls and encrypted storage.
 
-## Known Limitations and Evidence Status
+The `docs/` folder contains the assignment and engineering documentation, including the [RBAC gate check](docs/rbac_gate_check.md), [security design](docs/security_design.md), [threat model and risks](docs/threat_model_and_risks.md), [policy and compliance](docs/policy_and_compliance.md), [business impact and recovery](docs/bia_and_recovery.md), [test and penetration report](docs/test_and_pentest_report.md), [development log](docs/dev_log.md), and [contribution and AI statement](docs/contribution_and_ai_statement.md). Review evidence gaps and add actual team, manual test, peer test, and recording details before submission.
 
-- The full SQLite database is not encrypted by the application. Protect the database and backups with host file permissions and encrypted storage.
-- This local prototype has no MFA, remote monitoring, or distributed IP-based rate limiting.
-- The login lock is per account. A classroom peer test and the recorded demo remain external course tasks.
-- `security/bandit_report.txt` records the 2026-12-12 scan: 0 High, 0 Medium, 7 Low findings; dispositions are in `docs/test_and_pentest_report.md`. `security/pip_audit.txt` records the 2026-12-12 dependency audit with no known vulnerabilities found. Re-run both after final changes.
-- No real student or personal information belongs in this demo.
+## Project Context
+
+- **Track:** B1. This individual IAS project adds authentication, access control, audit, encryption, tests, and security documentation to the existing CCCS 106 Flet learning app.
+- **Submission:** Individual submission with instructor consent, as reported by the student. Attach the required consent and student identity evidence to the course submission.
+- **Organization:** Fictional school learning group. Included records are intended to be synthetic.
+- **Related SDGs:** SDG 4 (Quality Education) relates to language learning. SDG 16 (Peace, Justice, and Strong Institutions) relates to permission checks and audit records.
+
+## Known Limitations
+
+- The application does not encrypt the full SQLite database or its backups.
+- This local prototype has no MFA, remote monitoring, or distributed IP based rate limiting.
+- Login locking is per account.
+- Classroom peer testing and the recorded demo are course tasks; consult the evidence documents for current completion status.
+- Do not enter real student or personal information in this demo.
+- `security/bandit_report.txt` and `security/pip_audit.txt` contain dated scan evidence. Re run the scans after code or dependency changes; see [`docs/test_and_pentest_report.md`](docs/test_and_pentest_report.md) for findings and dispositions.
 
 ## Sources and Acknowledgments
 
-| Source | What informed this project |
+| Source | Use |
 |---|---|
-| [Python sqlite3 documentation](https://docs.python.org/3/library/sqlite3.html) | Bound parameters, SQLite connections, and online backup API |
-| [OWASP Top 10:2021](https://top10.owasp.org/2021/) | Broken access control, cryptographic failures, injection, authentication, and audit risk names used in the mapping |
-| [PyJWT documentation](https://pyjwt.readthedocs.io/en/stable/) | Signed token encoding, fixed algorithm verification, and expiry handling |
-| [Cryptography Fernet documentation](https://cryptography.io/en/stable/fernet/) | Authenticated encryption for private review notes |
-| [National Privacy Commission, Data Privacy Act](https://privacy.gov.ph/data-privacy-act-/) | Educational mapping to RA 10173 principles and security measures |
+| [Python `sqlite3` documentation](https://docs.python.org/3/library/sqlite3.html) | SQLite connections, bound parameters, and backup API. |
+| [OWASP Top 10:2021](https://top10.owasp.org/2021/) | Security risk categories used in the project mapping. |
+| [PyJWT documentation](https://pyjwt.readthedocs.io/en/stable/) | Signed token handling and expiry verification. |
+| [Cryptography Fernet documentation](https://cryptography.io/en/stable/fernet/) | Authenticated encryption for reviewer notes. |
+| [National Privacy Commission, Data Privacy Act](https://privacy.gov.ph/data-privacy-act-/) | Educational mapping to RA 10173 principles and safeguards. |
