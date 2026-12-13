@@ -21,6 +21,18 @@ from baybayin import to_baybayin
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 WINDOWS_TESSERACT = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+ROOT = Path(__file__).resolve().parent
+BUNDLED_TESSERACT = ROOT / "vendor" / "tesseract"
+
+
+def configure_tesseract():
+    """Select the Render-bundled binary, or the standard Windows install."""
+    bundled_binary = BUNDLED_TESSERACT / "tesseract"
+    if bundled_binary.is_file():
+        pytesseract.pytesseract.tesseract_cmd = str(bundled_binary)
+        os.environ["TESSDATA_PREFIX"] = str(BUNDLED_TESSERACT / "tessdata")
+    elif os.name == "nt" and os.path.exists(WINDOWS_TESSERACT):
+        pytesseract.pytesseract.tesseract_cmd = WINDOWS_TESSERACT
 
 
 def preprocess(img):
@@ -36,6 +48,7 @@ def preprocess(img):
 
 def run_ocr(img, lang):
     """Return (text, mean word confidence 0-100)."""
+    configure_tesseract()
     data = pytesseract.image_to_data(img, lang=lang, output_type=pytesseract.Output.DICT)
     words, confs = [], []
     for text, conf in zip(data["text"], data["conf"]):
@@ -58,9 +71,6 @@ def main():
     ap.add_argument("--lang", default="eng", help="tesseract language, e.g. eng or fil+eng")
     ap.add_argument("--truth", help="folder of <image name>.txt files with the correct text")
     args = ap.parse_args()
-
-    if os.name == "nt" and os.path.exists(WINDOWS_TESSERACT):
-        pytesseract.pytesseract.tesseract_cmd = WINDOWS_TESSERACT
 
     folder = Path(args.images)
     files = sorted(p for p in folder.iterdir() if p.suffix.lower() in IMAGE_EXTS)

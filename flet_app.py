@@ -298,6 +298,7 @@ async def main(page: ft.Page) -> None:
     )
     camera_preview_section: ft.Container | None = None
     capture_button: ft.Button | None = None
+    camera_ready = False
     file_picker = ft.FilePicker()
     clipboard = ft.Clipboard()
     url_launcher = ft.UrlLauncher()
@@ -312,31 +313,25 @@ async def main(page: ft.Page) -> None:
         page.update()
 
     async def handle_image_result(e: ft.FilePickerResultEvent) -> None:
-        if e.files and e.files[0].bytes:
-            set_image(e.files[0].bytes, e.files[0].name)
+        if not e.files:
+            return
+        selected = e.files[0]
+        if selected.bytes:
+            set_image(selected.bytes, selected.name)
         else:
-            notice("No image selected.")
+            image_name.value = "Could not load that image. Please choose it again."
+            notice("The selected image could not be read. Please try again.", True)
         page.update()
 
     file_picker.on_result = handle_image_result
 
-    async def pick_image(_: Any) -> None:
-        files = await file_picker.pick_files(
-            file_type=ft.FilePickerFileType.IMAGE,
-            allow_multiple=False,
-            with_data=True,
-        )
-        if files and files[0].bytes:
-            set_image(files[0].bytes, files[0].name)
-        page.update()
-
     async def open_camera(_: Any) -> None:
+        nonlocal camera_ready
         if camera is None:
             notice("Camera preview is unavailable on this platform.", True)
             return
         if camera_preview_section is not None:
             camera_preview_section.visible = True
-        camera_host.content = camera
         camera_host.visible = True
         camera_hint.value = "Starting camera…"
         if capture_button is not None:
@@ -344,23 +339,27 @@ async def main(page: ft.Page) -> None:
             capture_button.disabled = True
         page.update()
         try:
+            # The scanner panel is lazy-mounted while hidden. Give the client a
+            # render turn so the camera plugin can attach before method calls.
             await asyncio.sleep(0.25)
-            cameras = await camera.get_available_cameras()
-            if not cameras:
-                raise RuntimeError("No camera found")
-            selected = next(
-                (item for item in cameras if item.lens_direction == fc.CameraLensDirection.BACK),
-                cameras[0],
-            )
-            await camera.initialize(selected, fc.ResolutionPreset.MEDIUM, enable_audio=False)
-            await asyncio.sleep(0.15)
-            camera.update()
+            if camera_ready:
+                await camera.resume_preview()
+            else:
+                cameras = await camera.get_available_cameras()
+                if not cameras:
+                    raise RuntimeError("No camera found")
+                selected = next(
+                    (item for item in cameras if item.lens_direction == fc.CameraLensDirection.BACK),
+                    cameras[0],
+                )
+                await camera.initialize(selected, fc.ResolutionPreset.MEDIUM, enable_audio=False)
+                camera_ready = True
             camera_hint.value = "Camera ready. Position the page, then capture."
             if capture_button is not None:
                 capture_button.disabled = False
         except Exception:
+            logging.exception("Could not initialize the scanner camera")
             camera_host.visible = False
-            camera_host.content = None
             camera_hint.value = "Camera unavailable. Check browser permission or choose an image."
             if capture_button is not None:
                 capture_button.visible = False
@@ -375,6 +374,7 @@ async def main(page: ft.Page) -> None:
             set_image(photo, "Camera capture")
             camera_hint.value = "Photo captured. Extract the text below."
         except Exception:
+            logging.exception("Could not capture a scanner photo")
             notice("Could not capture the photo.", True)
         page.update()
 
@@ -389,11 +389,7 @@ async def main(page: ft.Page) -> None:
         try:
             import cv2
             import numpy as np
-            import pytesseract
-            from ocr_test import WINDOWS_TESSERACT, preprocess, run_ocr
-
-            if os.name == "nt" and os.path.exists(WINDOWS_TESSERACT):
-                pytesseract.pytesseract.tesseract_cmd = WINDOWS_TESSERACT
+            from ocr_test import preprocess, run_ocr
 
             def read_image() -> str:
                 image = cv2.imdecode(np.frombuffer(image_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
@@ -2754,7 +2750,12 @@ async def main(page: ft.Page) -> None:
             bgcolor=GREEN_LIGHT,
             color=GREEN_PRIMARY,
             height=42,
-            on_click=pick_image,
+            action=ft.PickFiles(
+                file_picker,
+                file_type=ft.FilePickerFileType.IMAGE,
+                allow_multiple=False,
+                with_data=True,
+            ),
             style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=12)),
         )
         camera_button = ft.Button(
@@ -2792,7 +2793,8 @@ async def main(page: ft.Page) -> None:
             scan_panel.visible = not scan_panel.visible
             if not scan_panel.visible:
                 camera_host.visible = False
-                camera_host.content = None
+                if camera is not None and camera_ready:
+                    page.run_task(camera.pause_preview)
                 if camera_preview_section is not None:
                     camera_preview_section.visible = False
             page.update()
@@ -2805,6 +2807,10 @@ async def main(page: ft.Page) -> None:
                 capture_button,
             ], spacing=8, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
         )
+
+        # Keep the camera control mounted from the first render. Camera method
+        # calls fail if the plugin has not attached its control to the page yet.
+        camera_host.content = camera
 
         scan_panel = ft.Container(
             visible=False,
