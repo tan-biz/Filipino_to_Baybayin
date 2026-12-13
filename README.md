@@ -4,7 +4,7 @@ ISALIN is a Filipino and Baybayin learning application built with Python and Fle
 
 ## Project Demo
 
-[Watch the ISALIN video demo on YouTube](https://youtu.be/4HmX7jsWr_Q?si=5-VblxXZtC9maWGh)
+https://drive.google.com/drive/folders/1Xq9ddRs8HYi9piajz5qhXzNoVXHpQUzl?usp=sharing
 
 ## Features
 
