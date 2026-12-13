@@ -916,7 +916,12 @@ async def main(page: ft.Page) -> None:
                 ]
                 if not rows:
                     cards_host.controls.append(ft.Text(
-                        "No saved translations yet. Translate a phrase, then tap Save translation.",
+                        (
+                            "No saved translations yet. Translate a phrase and save it first; "
+                            "then submit it for review from My history."
+                            if state.role == "contributor"
+                            else "No saved translations yet. Translate a phrase, then tap Save translation."
+                        ),
                         color=TEXT_MUTED,
                         size=14,
                         text_align=ft.TextAlign.CENTER if is_mobile() else ft.TextAlign.START,
@@ -976,7 +981,7 @@ async def main(page: ft.Page) -> None:
                             ft.TextButton("Delete", on_click=lambda _, rid=row["id"]: page.run_task(delete_row, rid)),
                         ])
                     if state.role in {"contributor", "admin"}:
-                        actions.append(ft.TextButton("Request review", on_click=lambda _, rid=row["id"]: page.run_task(request_review_ui, rid)))
+                        actions.append(ft.TextButton("Submit review", on_click=lambda _, rid=row["id"]: page.run_task(request_review_ui, rid)))
                     cards_host.controls.append(ft.Container(
                         padding=14,
                         border_radius=14,
