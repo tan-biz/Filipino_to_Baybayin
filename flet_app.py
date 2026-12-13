@@ -389,11 +389,7 @@ async def main(page: ft.Page) -> None:
         try:
             import cv2
             import numpy as np
-            import pytesseract
-            from ocr_test import WINDOWS_TESSERACT, preprocess, run_ocr
-
-            if os.name == "nt" and os.path.exists(WINDOWS_TESSERACT):
-                pytesseract.pytesseract.tesseract_cmd = WINDOWS_TESSERACT
+            from ocr_test import preprocess, run_ocr
 
             def read_image() -> str:
                 image = cv2.imdecode(np.frombuffer(image_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
