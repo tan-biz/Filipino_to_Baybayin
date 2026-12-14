@@ -5,7 +5,6 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[1]
 UI_FILE = ROOT / "flet_app.py"
 FORBIDDEN_PREFIXES = ("app.auth", "app.db", "app.rbac")

@@ -11,11 +11,14 @@ First official release of ISALIN, including the integrated application and its f
 ### Added
 
 - Implemented Filipino-to-Baybayin transliteration using a rule-based conversion approach.
+- Added reverse conversion, syllable breakdown, `virama` and `drop` final-consonant modes, an on-screen keyboard, and PNG card export.
 - Added image-assisted text recognition using Tesseract OCR and image preprocessing.
+- Added dictionary lookup with a fallback source, Filipino text-to-speech, daily Word of the Day, and camera scanning.
 - Added user registration and authentication with role-based access control for users, contributors, editors, and administrators.
 - Added SQLite database integration for persistent application data.
 - Added translation history and review workflow functionality.
 - Added HMAC-chained event logging for audit integrity.
+- Added encrypted reviewer notes, SQLite backup and restore, and security diagnostics.
 - Added learning features, including the Baybayin character guide, Word of the Day, Baybayin keyboard, and practice quiz.
 - Added translation image export functionality.
 - Added the finalized Software Requirements Specification (SRS), including requirements, UML diagrams, and the Requirements Traceability Matrix.

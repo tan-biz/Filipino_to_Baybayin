@@ -7,8 +7,15 @@ import os
 import sqlite3
 import threading
 
-from app.auth import BLOCKED_PASSWORDS, hash_password, login, logout, register_user, user_from_token, verify_password
 from app.audit import log_event, verify_chain
+from app.auth import (
+    hash_password,
+    login,
+    logout,
+    register_user,
+    user_from_token,
+    verify_password,
+)
 from app.crypto import decrypt_field, encrypt_field
 from app.db import get_connection, init_db
 from app.rbac import PermissionDenied, ensure_not_last_admin, has_permission, require, seed_rbac

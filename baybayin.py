@@ -10,9 +10,9 @@ Rules implemented:
   * d and r share one letter. Loan letters (c, q, f, v, z, j, x, ñ) are mapped
     to their closest Filipino sounds before conversion.
 """
-from datetime import date
 import random
 import re
+from datetime import date
 
 VOWELS = {
     "a": "\u1700",

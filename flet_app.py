@@ -1,17 +1,20 @@
 """Flet UI backed exclusively by the local SQLite app service layer."""
 import asyncio
-from datetime import date, datetime, timedelta
 import logging
 import os
+from datetime import date, datetime, timedelta
 from typing import Any
+
 import flet as ft
+
 try:
     import flet_camera as fc
 except ImportError:
     fc = None
 from dotenv import load_dotenv
-from app.api_client import build_tts_url, lookup_word
+
 from app import services
+from app.api_client import build_tts_url, lookup_word
 from app.services import PermissionDenied
 from baybayin import (
     BAYBAYIN_CONSONANT_CHART,
@@ -22,6 +25,8 @@ from baybayin import (
     get_word_of_the_day,
     to_baybayin,
 )
+
+APP_VERSION = "1.0.0"
 
 load_dotenv()
 # ─── Color palette (derived from ISALIN logo) ────────────────────────────────
@@ -389,6 +394,7 @@ async def main(page: ft.Page) -> None:
         try:
             import cv2
             import numpy as np
+
             from ocr_test import preprocess, run_ocr
 
             def read_image() -> str:
@@ -751,6 +757,7 @@ async def main(page: ft.Page) -> None:
     def build_baybayin_card_png(source_text: str, baybayin_text: str) -> bytes:
         """Render a clean green-and-gold ISALIN card PNG in memory."""
         import io
+
         from PIL import Image, ImageDraw, ImageFont
 
         width, height = 840, 440
@@ -870,6 +877,8 @@ async def main(page: ft.Page) -> None:
                         size=13 if mobile else 14,
                         color=GREEN_LIGHT,
                     ),
+                    ft.Text(f"Version {APP_VERSION}", size=12, color=GOLD),
+                    ft.Text("Team: ISALIN Development Team", size=12, color=GREEN_LIGHT),
                 ], spacing=8),
             ),
             build_about_cards(mobile),
@@ -1728,7 +1737,7 @@ async def main(page: ft.Page) -> None:
         page.update()
 
     async def logout(_: Any) -> None:
-        nonlocal view, workspace_tab, quiz_score, quiz_total
+        nonlocal view, workspace_tab, quiz_score, quiz_total, image_bytes
         await state.sign_out()
         email.value = ""
         password.value = ""
@@ -2475,6 +2484,8 @@ async def main(page: ft.Page) -> None:
                                     color=GREEN_LIGHT,
                                     text_align=about_text_align,
                                 ),
+                                ft.Text(f"Version {APP_VERSION}", size=13, color=GOLD),
+                                ft.Text("Team: ISALIN Development Team", size=13, color=GREEN_LIGHT, text_align=about_text_align),
                             ], spacing=12, horizontal_alignment=about_align),
                         ),
                         ft.ResponsiveRow([
@@ -3055,7 +3066,7 @@ async def main(page: ft.Page) -> None:
             current_day = date.today().toordinal()
             if current_day != last_wotd_day:
                 last_wotd_day = current_day
-                if view == "app" and tab == "translate":
+                if view == "app" and workspace_tab == "translator":
                     render()
 
     def handle_close(_: Any) -> None:
