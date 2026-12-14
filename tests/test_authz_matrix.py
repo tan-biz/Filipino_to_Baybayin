@@ -1,11 +1,13 @@
-import pytest
 from pathlib import Path
-from app.db import get_connection, get_database_path, init_db
-from app.auth import hash_password, issue_token, login, user_from_token, logout
-from app.rbac import ROLE_PERMISSIONS as PERMISSIONS, has_permission, PermissionDenied
-from app.audit import log_event, verify_chain
-from app.db import backup_db, restore_db
+
+import pytest
+
 from app import services
+from app.audit import log_event, verify_chain
+from app.auth import hash_password, issue_token, login, logout, user_from_token
+from app.db import backup_db, get_connection, get_database_path, init_db, restore_db
+from app.rbac import ROLE_PERMISSIONS as PERMISSIONS
+from app.rbac import PermissionDenied, has_permission
 
 ALL=sorted(set(sum(PERMISSIONS.values(),[])))
 TEST_HASH=hash_password('safe-demo-password-2026')
@@ -106,7 +108,8 @@ def test_logout_revokes_token(envdb):
     db,u=envdb; token=issue_token(u['editor']); assert user_from_token(token)==u['editor']; assert logout(token); assert user_from_token(token) is None
 
 def test_sqlite_backup_restore_preserves_rows_and_audit_chain(envdb,tmp_path):
-    import hashlib, json
+    import hashlib
+    import json
     db,users=envdb
     log_event(db,users['admin'],'test.restore','synthetic','OK')
     backup=tmp_path/'backup.sqlite'; restored=tmp_path/'restored.sqlite'
@@ -333,7 +336,7 @@ def test_favorites_and_quiz_scores(envdb):
     user_token = issue_token(users["user"])
     other_token = issue_token(users["contributor"])
 
-    tid = services.create_translation(db, user_token, "salamat", to_baybayin_str := "ᜐᜎᜋᜆ᜔")
+    tid = services.create_translation(db, user_token, "salamat", "ᜐᜎᜋᜆ᜔")
     assert services.toggle_favorite(db, user_token, tid) is True
     assert services.list_translations(db, user_token)[0]["favorite"] == 1
     assert services.toggle_favorite(db, user_token, tid) is False
@@ -377,6 +380,7 @@ def test_editor_content_management_and_admin_analytics(envdb):
 
 def test_dictionary_lookup_and_tts_url():
     import httpx
+
     from app.api_client import build_tts_url, lookup_word
 
     def handler(request: httpx.Request) -> httpx.Response:

@@ -7,8 +7,8 @@ import hmac
 import json
 import os
 import tempfile
-from pathlib import Path
 from datetime import datetime, timezone
+from pathlib import Path
 
 
 def _key() -> bytes:

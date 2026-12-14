@@ -1,0 +1,17 @@
+[project]
+name = "isalin"
+version = "1.0.0"
+description = "A Filipino and Baybayin learning application"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+exclude = [".venv", "vendor", "build", "dist"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+ignore = ["E501", "E701", "E702", "E731", "E741"]
+

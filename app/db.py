@@ -6,6 +6,7 @@ import shutil
 import sqlite3
 from pathlib import Path
 
+
 def get_database_path(path: str | os.PathLike[str] | None = None) -> Path:
     """Resolve relative database paths from this project, not the process cwd."""
     target = Path(path or os.getenv('DB_PATH', 'data/isalin.db'))
